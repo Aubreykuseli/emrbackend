@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mustteach_emr/config/theme.dart';
 
 class CustomTextField extends StatefulWidget {
@@ -20,6 +21,10 @@ class CustomTextField extends StatefulWidget {
   final int? maxLength;
   final bool showCounter;
   final String? helperText;
+  final FocusNode? focusNode;
+  // Fix: add inputFormatters parameter
+  final List<TextInputFormatter>? inputFormatters;
+  final TextAlign textAlign;
 
   const CustomTextField({
     Key? key,
@@ -41,6 +46,9 @@ class CustomTextField extends StatefulWidget {
     this.maxLength,
     this.showCounter = false,
     this.helperText,
+    this.focusNode,
+    this.inputFormatters,
+    this.textAlign = TextAlign.start,
   }) : super(key: key);
 
   @override
@@ -78,13 +86,14 @@ class _CustomTextFieldState extends State<CustomTextField> {
       children: [
         if (widget.label.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.only(bottom: 6),
             child: Text(
               widget.label,
               style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    color: AppTheme.darkGray,
-                    fontWeight: FontWeight.w600,
-                  ),
+                color: AppTheme.darkGray,
+                fontWeight: FontWeight.w600,
+                fontSize: 12.5,
+              ),
             ),
           ),
         TextFormField(
@@ -99,54 +108,68 @@ class _CustomTextFieldState extends State<CustomTextField> {
           enabled: widget.enabled,
           textCapitalization: widget.textCapitalization,
           maxLength: widget.maxLength,
-          focusNode: _focusNode,
+          focusNode: widget.focusNode ?? _focusNode,
+          inputFormatters: widget.inputFormatters,
+          textAlign: widget.textAlign,
+          style: const TextStyle(fontSize: 13.5),
           decoration: InputDecoration(
+            isDense: true,
             hintText: widget.hint,
+            hintStyle: const TextStyle(fontSize: 13, color: AppTheme.inkFaint),
             helperText: widget.helperText,
+            helperStyle: const TextStyle(fontSize: 11.5),
             errorText: widget.errorText,
+            errorStyle: const TextStyle(fontSize: 11.5),
             prefixIcon: widget.prefixIcon,
-            suffixIcon: widget.suffixIcon,
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 38,
+              minHeight: 18,
+            ),
+            // Tap target kept >=44dp tall even though the field itself is
+            // dense, so icon buttons (e.g. password visibility toggle)
+            // stay comfortably tappable.
+            suffixIcon: widget.suffixIcon == null
+                ? null
+                : SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(child: widget.suffixIcon),
+                  ),
+            suffixIconConstraints: const BoxConstraints(
+              minWidth: 44,
+              minHeight: 44,
+            ),
             counterText: widget.showCounter ? null : '',
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(
-                color: Color(0xFFE2E2E8),
-                width: 0.5,
-              ),
+              borderRadius: BorderRadius.circular(0),
+              borderSide: const BorderSide(color: Color(0xFFE2E2E8), width: 1),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(
-                color: Color(0xFFE2E2E8),
-                width: 0.5,
-              ),
+              borderRadius: BorderRadius.circular(0),
+              borderSide: const BorderSide(color: Color(0xFFE2E2E8), width: 1),
             ),
             focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(0),
               borderSide: const BorderSide(
                 color: AppTheme.primaryBlue,
                 width: 1.5,
               ),
             ),
             errorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(
-                color: AppTheme.error,
-                width: 0.5,
-              ),
+              borderRadius: BorderRadius.circular(0),
+              borderSide: const BorderSide(color: AppTheme.error, width: 1),
             ),
             focusedErrorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(
-                color: AppTheme.error,
-                width: 1.5,
-              ),
+              borderRadius: BorderRadius.circular(0),
+              borderSide: const BorderSide(color: AppTheme.error, width: 1.5),
             ),
             filled: true,
-            fillColor: widget.enabled ? AppTheme.white : Color(0xFFF5F5F5),
+            fillColor: widget.enabled
+                ? AppTheme.white
+                : const Color(0xFFF5F5F5),
             contentPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 14,
+              horizontal: 12,
+              vertical: 11,
             ),
           ),
         ),

@@ -2,17 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mustteach_emr/config/routes.dart';
 import 'package:mustteach_emr/config/theme.dart';
-import 'package:mustteach_emr/core/network/exceptions.dart';
-import 'package:mustteach_emr/core/utils/extensions.dart';
+import 'package:mustteach_emr/core/localization/app_strings.dart';
 import 'package:mustteach_emr/core/utils/validators.dart';
 import 'package:mustteach_emr/presentation/providers/auth_provider.dart';
 import 'package:mustteach_emr/presentation/widgets/custom_button.dart';
 import 'package:mustteach_emr/presentation/widgets/custom_text_field.dart';
-import 'package:mustteach_emr/presentation/widgets/loading_overlay.dart';
+import 'package:mustteach_emr/presentation/widgets/auth_widgets.dart';
 
+/// NOTE: every user-facing string on this screen goes through
+/// `AppStrings.t(ref, 'key')` (see core/localization/app_strings.dart) so it
+/// has both an English and Chichewa translation — don't add a new
+/// hardcoded `Text('...')` here; add the key to `AppStrings` instead.
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({Key? key}) : super(key: key);
-
   @override
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
@@ -22,7 +24,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
-  String? _generalError;
 
   @override
   void dispose() {
@@ -31,270 +32,147 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
-  void _clearGeneralError() {
-    if (_generalError != null) {
-      setState(() => _generalError = null);
-    }
+  // Clear the provider error when user starts typing — deferred so it never
+  // fires during a build cycle.
+  void _onFieldChanged() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ref.read(authProvider).error != null) {
+        ref.read(authProvider.notifier).clearError();
+      }
+    });
   }
 
   Future<void> _handleLogin() async {
-    if (!_formKey.currentState!.validate()) {
-      return;
+    // Clear any previous error before attempting
+    if (ref.read(authProvider).error != null) {
+      ref.read(authProvider.notifier).clearError();
     }
+    if (!_formKey.currentState!.validate()) return;
 
-    _clearGeneralError();
+    await ref.read(authProvider.notifier).login(
+          email: _emailController.text.trim(),
+          password: _passwordController.text,
+        );
 
-    try {
-      await ref.read(authProvider.notifier).login(
-            email: _emailController.text.trim(),
-            password: _passwordController.text,
-          );
+    if (!mounted) return;
+    final authState = ref.read(authProvider);
 
-      if (!mounted) return;
+    // Error is shown via ref.watch in build() — nothing to do here on failure
+    if (authState.error != null) return;
 
-      final authState = ref.read(authProvider);
-
-      // Check if MFA is required
-      if (authState.isMFARequired) {
-        AppRoutes.goToMFAVerify(context);
-      } else if (authState.isAuthenticated) {
-        AppRoutes.goToHome(context);
-      }
-    } on NetworkException catch (e) {
-      setState(() => _generalError = e.message);
-    } catch (e) {
-      setState(() => _generalError = e.toString());
+    if (authState.isMFARequired) {
+      AppRoutes.goToMFAVerify(context);
+    } else if (authState.isAuthenticated) {
+      AppRoutes.goToHome(context);
     }
-  }
-
-  void _handleRegisterTap() {
-    AppRoutes.goToRegister(context);
   }
 
   @override
   Widget build(BuildContext context) {
-    final isSmallScreen = context.isSmallScreen;
-    final isMobilePortrait = context.isPortrait && isSmallScreen;
-
     final authState = ref.watch(authProvider);
 
-    return Scaffold(
-      backgroundColor: AppTheme.white,
-      body: LoadingOverlay(
-        isLoading: authState.isLoading,
-        message: 'Signing in...',
-        child: SingleChildScrollView(
-          child: SafeArea(
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: isMobilePortrait ? 20 : 40,
-                vertical: isMobilePortrait ? 24 : 32,
+    return AuthShell(
+      child: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 64,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      color: AppTheme.primaryMuted,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.medical_services_rounded,
+                      color: AppTheme.primary,
+                      size: 32,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    AppStrings.t(ref, 'signIn'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    AppStrings.t(ref, 'enterCredentials'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ],
               ),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Header
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Welcome Back',
-                          style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                                color: AppTheme.darkGray,
-                                fontWeight: FontWeight.bold,
-                              ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Sign in to your account to continue',
-                          style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                                color: Color(0xFF666666),
-                              ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: isMobilePortrait ? 32 : 48),
+            ),
+            const SizedBox(height: 20),
 
-                    // General Error Message
-                    if (_generalError != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Color(0xFFFFF5F5),
-                          border: Border.all(
-                            color: AppTheme.error.withOpacity(0.3),
-                            width: 1,
-                          ),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.error_outline,
-                              color: AppTheme.error,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                _generalError!,
-                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: AppTheme.error,
-                                    ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(height: isMobilePortrait ? 20 : 24),
-                    ],
+            // Error banner — driven purely by Riverpod state, no local setState
+            if (authState.error != null) ...[
+              ErrorBanner(message: authState.error!),
+              const SizedBox(height: 14),
+            ],
 
-                    // Email Field
-                    CustomTextField(
-                      label: 'Email Address',
-                      hint: 'Enter your email',
-                      controller: _emailController,
-                      keyboardType: TextInputType.emailAddress,
-                      validator: Validators.validateEmail,
-                      onChanged: (_) => _clearGeneralError(),
-                      prefixIcon: Icon(
-                        Icons.email_outlined,
-                        color: Color(0xFFC0C0CC),
-                        size: 20,
-                      ),
-                    ),
-                    SizedBox(height: isMobilePortrait ? 16 : 20),
+            FieldLabel(AppStrings.t(ref, 'emailAddress')),
+            const SizedBox(height: 8),
+            CustomTextField(
+              label: '',
+              hint: 'you@example.com',
+              controller: _emailController,
+              keyboardType: TextInputType.emailAddress,
+              validator: (String? v) => Validators.validateEmail(v),
+              onChanged: (_) => _onFieldChanged(),
+              prefixIcon: const Icon(Icons.mail_outline, color: AppTheme.inkFaint, size: 16),
+            ),
+            const SizedBox(height: 12),
 
-                    // Password Field
-                    CustomTextField(
-                      label: 'Password',
-                      hint: 'Enter your password',
-                      controller: _passwordController,
-                      obscureText: _obscurePassword,
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Password is required';
-                        }
-                        return null;
-                      },
-                      onChanged: (_) => _clearGeneralError(),
-                      prefixIcon: Icon(
-                        Icons.lock_outline,
-                        color: Color(0xFFC0C0CC),
-                        size: 20,
-                      ),
-                      suffixIcon: GestureDetector(
-                        onTap: () {
-                          setState(() => _obscurePassword = !_obscurePassword);
-                        },
-                        child: Icon(
-                          _obscurePassword
-                              ? Icons.visibility_off_outlined
-                              : Icons.visibility_outlined,
-                          color: Color(0xFFC0C0CC),
-                          size: 20,
-                        ),
-                      ),
-                    ),
-                    SizedBox(height: isMobilePortrait ? 12 : 16),
-
-                    // Forgot Password Link
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: () {
-                          // TODO: Navigate to forgot password screen
-                        },
-                        child: Text(
-                          'Forgot Password?',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: AppTheme.primaryBlue,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ),
-                    ),
-                    SizedBox(height: isMobilePortrait ? 16 : 24),
-
-                    // Login Button
-                    CustomButton(
-                      label: 'Sign In',
-                      onPressed: _handleLogin,
-                      isLoading: authState.isLoading,
-                      isEnabled: !authState.isLoading,
-                    ),
-                    SizedBox(height: isMobilePortrait ? 20 : 28),
-
-                    // Divider
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Divider(
-                            color: Color(0xFFE2E2E8),
-                            height: 1,
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          child: Text(
-                            'or',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  color: Color(0xFFC0C0CC),
-                                ),
-                          ),
-                        ),
-                        Expanded(
-                          child: Divider(
-                            color: Color(0xFFE2E2E8),
-                            height: 1,
-                          ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: isMobilePortrait ? 20 : 28),
-
-                    // Register Link
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          "Don't have an account? ",
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                color: Color(0xFF666666),
-                              ),
-                        ),
-                        GestureDetector(
-                          onTap: _handleRegisterTap,
-                          child: Text(
-                            'Sign Up',
-                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                  color: AppTheme.primaryBlue,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    SizedBox(height: isMobilePortrait ? 24 : 32),
-
-                    // Terms and Privacy
-                    Center(
-                      child: Text(
-                        'By signing in, you agree to our Terms & Conditions',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Color(0xFFC0C0CC),
-                            ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ],
+            FieldLabel(AppStrings.t(ref, 'password')),
+            const SizedBox(height: 8),
+            CustomTextField(
+              label: '',
+              hint: '••••••••',
+              controller: _passwordController,
+              obscureText: _obscurePassword,
+              validator: (String? v) => (v == null || v.isEmpty)
+                  ? AppStrings.t(ref, 'passwordRequired')
+                  : null,
+              onChanged: (_) => _onFieldChanged(),
+              prefixIcon: const Icon(Icons.lock_outline, color: AppTheme.inkFaint, size: 16),
+              suffixIcon: GestureDetector(
+                onTap: () => setState(() => _obscurePassword = !_obscurePassword),
+                child: Icon(
+                  _obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                  color: AppTheme.inkFaint,
+                  size: 16,
                 ),
               ),
             ),
-          ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: Size.zero),
+                onPressed: () => AppRoutes.goToForgotPassword(context),
+                child: Text(AppStrings.t(ref, 'forgotPassword'), style: const TextStyle(fontSize: 13)),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            SizedBox(
+              width: double.infinity,
+              child: CustomButton(
+                label: AppStrings.t(ref, 'signIn'),
+                onPressed: () => _handleLogin(),
+                isLoading: authState.isLoading,
+                isEnabled: !authState.isLoading,
+              ),
+            ),
+          ],
         ),
       ),
     );

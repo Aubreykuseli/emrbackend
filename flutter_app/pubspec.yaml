@@ -39,7 +39,21 @@ dependencies:
   uuid: ^4.0.0
 
   # Network Connectivity
-  connectivity_plus: ^5.0.0
+  # v6+ changed checkConnectivity()/onConnectivityChanged to emit
+  # List<ConnectivityResult> instead of a single ConnectivityResult —
+  # connectivity_provider.dart and sync_service_provider.dart are written
+  # against that v6+ shape (.contains(...) on the result), so this needs
+  # to stay >=6.0.0.
+  connectivity_plus: ^6.0.0
+
+  # Offline sync (Phase 2/3 — local Drift database + outbox, see
+  # PHASE2_FLUTTER_SETUP_AND_STATUS.md and PHASE3_FLUTTER_STATUS.md).
+  # Encryption at rest is a separate open decision, not covered by these
+  # two lines — see the "Encryption needs a decision" section in
+  # PHASE2_FLUTTER_SETUP_AND_STATUS.md before shipping.
+  drift: ^2.32.1
+  drift_flutter: ^0.3.0
+  workmanager: ^0.5.2 # background sync isolate (mobile) — pin unverified against your exact SDK, double check on `flutter pub get`
 
   # Charting (for vitals)
   fl_chart: ^0.66.0
@@ -53,8 +67,17 @@ dependencies:
   # Permissions
   permission_handler: ^11.0.0
 
+  # File picking and storage
+  file_selector: ^0.9.0
+  path_provider: ^2.0.15
+  url_launcher: ^6.1.10
+
   # Logging
   logger: ^2.0.0
+
+  # PDF generation & export (patient record export)
+  pdf: ^3.10.7
+  printing: ^5.11.1
 
   # Loading & Shimmer
   shimmer: ^3.0.0
@@ -65,6 +88,7 @@ dev_dependencies:
   flutter_lints: ^3.0.0
   build_runner: ^2.4.0
   json_serializable: ^6.8.0
+  drift_dev: ^2.32.1
 
 flutter:
   uses-material-design: true

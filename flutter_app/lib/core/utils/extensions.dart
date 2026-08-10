@@ -1,5 +1,89 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:mustteach_emr/presentation/widgets/notifications/app_alert.dart';
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// Responsive breakpoints (logical pixels / dp), applied consistently
+/// across the whole app:
+///   • Small phones                 : < 360dp
+///   • Standard phones              : 360–599dp
+///   • Large phones / small tablets : 600–839dp
+///   • Tablets                      : >= 840dp
+/// ─────────────────────────────────────────────────────────────────────────
+class Breakpoints {
+  static const double small = 360;
+  static const double standard = 600;
+  static const double large = 840;
+  Breakpoints._();
+}
+
+enum DeviceType { smallPhone, phone, largePhone, tablet }
+
+/// 4/8/12/16/24/32 spacing + typography grid. Use these instead of raw
+/// pixel literals for padding, gaps and font sizes so spacing scales
+/// consistently everywhere.
+class Spacing {
+  static const double xs = 4;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 24;
+  static const double xxl = 32;
+  Spacing._();
+}
+
+/// Wraps [child] so forms/detail content stay centered with a readable
+/// max width on large phones and tablets, while remaining full-width on
+/// small/standard phones. Use for login forms, detail screens, dialogs.
+class ResponsiveCenter extends StatelessWidget {
+  final Widget child;
+  final double? maxWidth;
+  const ResponsiveCenter({super.key, required this.child, this.maxWidth});
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth ?? context.maxContentWidth),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Adaptive grid delegate — column count derives from available width
+/// instead of a hardcoded crossAxisCount, so it self-adjusts across
+/// small phones through tablets and on rotation.
+SliverGridDelegateWithMaxCrossAxisExtent responsiveGridDelegate({
+  double maxCrossAxisExtent = 260,
+  double mainAxisSpacing = Spacing.md,
+  double crossAxisSpacing = Spacing.md,
+  double childAspectRatio = 1.0,
+}) {
+  return SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: maxCrossAxisExtent,
+    mainAxisSpacing: mainAxisSpacing,
+    crossAxisSpacing: crossAxisSpacing,
+    childAspectRatio: childAspectRatio,
+  );
+}
+
+/// Ensures a tappable child never renders below the 48x48dp minimum
+/// touch-target size, without changing its visual size.
+class MinTouchTarget extends StatelessWidget {
+  final Widget child;
+  final double size;
+  const MinTouchTarget({super.key, required this.child, this.size = 48});
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: BoxConstraints(minWidth: size, minHeight: size),
+      child: Center(child: child),
+    );
+  }
+}
 
 extension StringExtensions on String {
   /// Check if string is a valid email
@@ -185,6 +269,51 @@ extension BuildContextExtensions on BuildContext {
     return const EdgeInsets.all(32);
   }
 
+  /// Standard outer padding for a full page/screen body. Alias kept
+  /// separate from [responsivePadding] so page-level layout can be tuned
+  /// independently of generic card/section padding.
+  EdgeInsets get pagePadding => responsivePadding;
+
+  // ── Fine-grained breakpoints (see [Breakpoints]) ────────────────────────
+  DeviceType get deviceType {
+    if (screenWidth < Breakpoints.small) return DeviceType.smallPhone;
+    if (screenWidth < Breakpoints.standard) return DeviceType.phone;
+    if (screenWidth < Breakpoints.large) return DeviceType.largePhone;
+    return DeviceType.tablet;
+  }
+
+  bool get isSmallPhone => deviceType == DeviceType.smallPhone;
+  bool get isStandardPhone => deviceType == DeviceType.phone;
+  bool get isLargePhone => deviceType == DeviceType.largePhone;
+  bool get isTabletWidth => deviceType == DeviceType.tablet;
+
+  /// True below the tablet breakpoint (840dp) — the standard check for
+  /// "stack vertically" vs "lay out side by side / show sidebar".
+  bool get isCompactWidth => screenWidth < Breakpoints.large;
+
+  /// Scale factor for spacing/typography derived from width against a
+  /// 375dp baseline, clamped so layouts never shrink/grow too far.
+  double get uiScale => (screenWidth / 375).clamp(0.85, 1.35);
+
+  /// Scale a spacing or font value against the current screen width.
+  double sp(double value) => value * uiScale;
+
+  /// Max content width for forms/detail views so text doesn't stretch
+  /// edge-to-edge unreadably on large phones/tablets.
+  double get maxContentWidth {
+    if (isTabletWidth) return 700;
+    if (isLargePhone) return 640;
+    return double.infinity;
+  }
+
+  /// Adaptive column count for card/tile grids at the current width.
+  int get gridColumns {
+    if (isTabletWidth) return 4;
+    if (isLargePhone) return 3;
+    if (isStandardPhone) return 2;
+    return 1;
+  }
+
   /// Get text scale factor (useful for responsive text)
   double get textScaleFactor => MediaQuery.of(this).textScaleFactor;
 
@@ -197,36 +326,22 @@ extension BuildContextExtensions on BuildContext {
   /// Get device padding (for notch/safe area)
   EdgeInsets get devicePadding => MediaQuery.of(this).padding;
 
-  /// Show snackbar
+  /// Show a themed info toast (see [AppAlert]). Kept as `showSnackBar` for
+  /// backward compatibility with existing call sites across the app —
+  /// behaviour is now a branded toast instead of the default grey
+  /// Material SnackBar.
   void showSnackBar(String message, {Duration duration = const Duration(seconds: 4)}) {
-    ScaffoldMessenger.of(this).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: duration,
-      ),
-    );
+    AppAlert.toast(this, message, type: AppAlertType.info, duration: duration);
   }
 
-  /// Show error snackbar
+  /// Show a themed error toast.
   void showErrorSnackBar(String message, {Duration duration = const Duration(seconds: 4)}) {
-    ScaffoldMessenger.of(this).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: Colors.redAccent,
-        duration: duration,
-      ),
-    );
+    AppAlert.toast(this, message, type: AppAlertType.error, duration: duration);
   }
 
-  /// Show success snackbar
+  /// Show a themed success toast.
   void showSuccessSnackBar(String message, {Duration duration = const Duration(seconds: 4)}) {
-    ScaffoldMessenger.of(this).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: Colors.greenAccent,
-        duration: duration,
-      ),
-    );
+    AppAlert.toast(this, message, type: AppAlertType.success, duration: duration);
   }
 
   /// Push named route

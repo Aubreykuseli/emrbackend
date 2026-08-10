@@ -3,7 +3,7 @@ import 'package:mustteach_emr/config/theme.dart';
 
 class CustomButton extends StatelessWidget {
   final String label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final bool isLoading;
   final bool isEnabled;
   final ButtonType buttonType;
@@ -15,28 +15,32 @@ class CustomButton extends StatelessWidget {
   const CustomButton({
     Key? key,
     required this.label,
-    required this.onPressed,
+    this.onPressed,
     this.isLoading = false,
     this.isEnabled = true,
     this.buttonType = ButtonType.primary,
     this.width,
-    this.height = 50,
+    this.height = 48,
     this.leadingIcon,
     this.trailingIcon,
   }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: width ?? double.infinity,
-      height: height,
-      child: switch (buttonType) {
-        ButtonType.primary => _buildPrimaryButton(),
-        ButtonType.secondary => _buildSecondaryButton(),
-        ButtonType.tertiary => _buildTertiaryButton(),
-        ButtonType.danger => _buildDangerButton(),
-      },
-    );
+    final child = switch (buttonType) {
+      ButtonType.primary => _buildPrimaryButton(),
+      ButtonType.secondary => _buildSecondaryButton(),
+      ButtonType.tertiary => _buildTertiaryButton(),
+      ButtonType.danger => _buildDangerButton(),
+    };
+
+    final effectiveHeight = height < 48 ? 48.0 : height;
+
+    if (width != null) {
+      return SizedBox(width: width, height: effectiveHeight, child: child);
+    }
+
+    return SizedBox(height: effectiveHeight, child: child);
   }
 
   Widget _buildPrimaryButton() {
@@ -46,16 +50,16 @@ class CustomButton extends StatelessWidget {
         backgroundColor: AppTheme.primaryBlue,
         foregroundColor: AppTheme.white,
         elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-        ),
+        shadowColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(0)),
         disabledBackgroundColor: AppTheme.neutralGray,
         disabledForegroundColor: Color(0xFF999999),
       ),
       child: isLoading
           ? const SizedBox(
-              width: 24,
-              height: 24,
+              width: 18,
+              height: 18,
               child: CircularProgressIndicator(
                 valueColor: AlwaysStoppedAnimation<Color>(AppTheme.white),
                 strokeWidth: 2,
@@ -69,7 +73,13 @@ class CustomButton extends StatelessWidget {
                   leadingIcon!,
                   const SizedBox(width: 8),
                 ],
-                Text(label),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                  ),
+                ),
                 if (trailingIcon != null) ...[
                   const SizedBox(width: 8),
                   trailingIcon!,
@@ -86,20 +96,19 @@ class CustomButton extends StatelessWidget {
         backgroundColor: AppTheme.white,
         foregroundColor: AppTheme.primaryBlue,
         elevation: 0,
+        shadowColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: const BorderSide(
-            color: AppTheme.primaryBlue,
-            width: 1,
-          ),
+          borderRadius: BorderRadius.circular(0),
+          side: const BorderSide(color: AppTheme.primaryBlue, width: 1),
         ),
         disabledBackgroundColor: Color(0xFFF5F5F5),
         disabledForegroundColor: AppTheme.neutralGray,
       ),
       child: isLoading
           ? const SizedBox(
-              width: 24,
-              height: 24,
+              width: 18,
+              height: 18,
               child: CircularProgressIndicator(
                 valueColor: AlwaysStoppedAnimation<Color>(AppTheme.primaryBlue),
                 strokeWidth: 2,
@@ -113,7 +122,13 @@ class CustomButton extends StatelessWidget {
                   leadingIcon!,
                   const SizedBox(width: 8),
                 ],
-                Text(label),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                  ),
+                ),
                 if (trailingIcon != null) ...[
                   const SizedBox(width: 8),
                   trailingIcon!,
@@ -134,11 +149,14 @@ class CustomButton extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          if (leadingIcon != null) ...[
-            leadingIcon!,
-            const SizedBox(width: 8),
-          ],
-          Text(label),
+          if (leadingIcon != null) ...[leadingIcon!, const SizedBox(width: 8)],
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+            ),
+          ),
           if (trailingIcon != null) ...[
             const SizedBox(width: 8),
             trailingIcon!,
@@ -155,16 +173,16 @@ class CustomButton extends StatelessWidget {
         backgroundColor: AppTheme.error,
         foregroundColor: AppTheme.white,
         elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-        ),
+        shadowColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(0)),
         disabledBackgroundColor: AppTheme.neutralGray,
         disabledForegroundColor: Color(0xFF999999),
       ),
       child: isLoading
           ? const SizedBox(
-              width: 24,
-              height: 24,
+              width: 18,
+              height: 18,
               child: CircularProgressIndicator(
                 valueColor: AlwaysStoppedAnimation<Color>(AppTheme.white),
                 strokeWidth: 2,
@@ -178,7 +196,13 @@ class CustomButton extends StatelessWidget {
                   leadingIcon!,
                   const SizedBox(width: 8),
                 ],
-                Text(label),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                  ),
+                ),
                 if (trailingIcon != null) ...[
                   const SizedBox(width: 8),
                   trailingIcon!,

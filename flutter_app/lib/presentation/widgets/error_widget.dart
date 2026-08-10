@@ -50,7 +50,7 @@ class ErrorWidget extends StatelessWidget {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.primaryBlue,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(0),
                   ),
                 ),
                 child: const Text('Try Again'),
@@ -69,7 +69,7 @@ class ErrorWidget extends StatelessWidget {
           color: AppTheme.error.withOpacity(0.3),
           width: 1,
         ),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(0),
       ),
       child: Row(
         children: [

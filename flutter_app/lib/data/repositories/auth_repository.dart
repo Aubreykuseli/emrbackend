@@ -1,34 +1,26 @@
+import 'dart:typed_data';
+
 import 'package:mustteach_emr/data/models/auth/auth_response.dart';
 import 'package:mustteach_emr/data/models/auth/user_model.dart';
 
 abstract class AuthRepository {
-  /// Register a new user
-  Future<RegisterResponse> register({
-    required String email,
-    required String firstName,
-    required String lastName,
-    required String password,
-    required String passwordConfirm,
-    required String role,
-    String? phone,
-    String? department,
-  });
-
   /// Login user
   Future<LoginResponse> login({
     required String email,
     required String password,
   });
 
-  /// Verify MFA code during login
+  /// Verify MFA code during login. [mfaPendingToken] is the short-lived
+  /// token returned by login() when MfaRequiredException is thrown — not
+  /// the account email. See mfa.controller.js's validateMFAToken.
   Future<MFAVerifyResponse> verifyMFA({
-    required String email,
+    required String mfaPendingToken,
     required String code,
   });
 
-  /// Verify MFA code with backup code
+  /// Verify MFA via a one-time backup code instead of a TOTP code.
   Future<MFAVerifyResponse> verifyMFABackup({
-    required String email,
+    required String mfaPendingToken,
     required String backupCode,
   });
 
@@ -46,6 +38,10 @@ abstract class AuthRepository {
     required String password,
   });
 
+  /// ADDED (2FA build-out): current MFA status + how many backup codes
+  /// are left unused — nothing previously called GET /mfa/status at all.
+  Future<MFAStatus> getMFAStatus();
+
   /// Logout user
   Future<LogoutResponse> logout();
 
@@ -59,32 +55,49 @@ abstract class AuthRepository {
     required String passwordConfirm,
   });
 
-  /// Reset password request
-  Future<ResetPasswordResponse> requestPasswordReset({
+  /// Reset password request — sends a 6-digit OTP to [email] if an
+  /// account exists for it. Always resolves (never throws for "email not
+  /// found") since the backend deliberately gives the same response
+  /// either way, to avoid leaking account existence.
+  Future<ResetPasswordResponse> requestPasswordResetOtp({
     required String email,
   });
 
-  /// Verify password reset token
-  Future<void> verifyPasswordResetToken({
-    required String token,
+  /// Verify the OTP emailed by [requestPasswordResetOtp]. On success,
+  /// returns a short-lived resetToken that [resetPasswordWithOtp] needs —
+  /// the OTP itself is never sent to that final step.
+  Future<PasswordResetOtpVerifyResponse> verifyPasswordResetOtp({
+    required String email,
+    required String otp,
   });
 
-  /// Confirm password reset
-  Future<ResetPasswordResponse> confirmPasswordReset({
-    required String token,
+  /// Final step: sets the new password using the resetToken issued by
+  /// [verifyPasswordResetOtp].
+  Future<ResetPasswordResponse> resetPasswordWithOtp({
+    required String resetToken,
     required String newPassword,
-    required String passwordConfirm,
+    required String confirmPassword,
   });
 
   /// Get current user profile
   Future<UserModel> getCurrentUser();
 
-  /// Update user profile
+  /// Upload current user profile photo
+  Future<String> uploadProfilePhoto({
+    required Uint8List bytes,
+    required String fileName,
+  });
+
+  /// Update user profile. [specialization] is only actually applied
+  /// server-side for clinical roles — see auth.controller.js's
+  /// CLINICAL_SELF_EDIT_ROLES guard; sending it for a non-clinical role is
+  /// harmless (silently ignored), but the UI should only show/send it for
+  /// roles where RolePermissions.isClinicalRole is true.
   Future<UserModel> updateProfile({
     required String firstName,
     required String lastName,
     String? phone,
-    String? department,
+    String? specialization,
   });
 
   /// Verify email

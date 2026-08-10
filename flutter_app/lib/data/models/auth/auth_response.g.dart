@@ -12,7 +12,7 @@ LoginResponse _$LoginResponseFromJson(Map<String, dynamic> json) =>
       refreshToken: json['refreshToken'] as String?,
       user: UserModel.fromJson(json['user'] as Map<String, dynamic>),
       tokenType: json['tokenType'] as String? ?? 'Bearer',
-      expiresIn: (json['expiresIn'] as num).toInt(),
+      expiresIn: (json['expiresIn'] as num?)?.toInt() ?? 900,
     );
 
 Map<String, dynamic> _$LoginResponseToJson(LoginResponse instance) =>
@@ -36,17 +36,19 @@ Map<String, dynamic> _$RegisterResponseToJson(RegisterResponse instance) =>
 MFASetupResponse _$MFASetupResponseFromJson(Map<String, dynamic> json) =>
     MFASetupResponse(
       secret: json['secret'] as String,
-      qrCode: json['qrCode'] as String,
-      backupCodes: (json['backupCodes'] as List<dynamic>)
-          .map((e) => e as String)
-          .toList(),
+      qrCode: json['qr_code'] as String,
+      backupCodes:
+          (json['backup_codes'] as List<dynamic>?)
+              ?.map((e) => e as String)
+              .toList() ??
+          [],
     );
 
 Map<String, dynamic> _$MFASetupResponseToJson(MFASetupResponse instance) =>
     <String, dynamic>{
       'secret': instance.secret,
-      'qrCode': instance.qrCode,
-      'backupCodes': instance.backupCodes,
+      'qr_code': instance.qrCode,
+      'backup_codes': instance.backupCodes,
     };
 
 MFAVerifyResponse _$MFAVerifyResponseFromJson(Map<String, dynamic> json) =>
@@ -71,7 +73,7 @@ RefreshResponse _$RefreshResponseFromJson(Map<String, dynamic> json) =>
     RefreshResponse(
       accessToken: json['accessToken'] as String,
       tokenType: json['tokenType'] as String? ?? 'Bearer',
-      expiresIn: (json['expiresIn'] as num).toInt(),
+      expiresIn: (json['expiresIn'] as num?)?.toInt() ?? 900,
     );
 
 Map<String, dynamic> _$RefreshResponseToJson(RefreshResponse instance) =>
