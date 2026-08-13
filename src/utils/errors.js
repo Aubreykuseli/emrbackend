@@ -91,6 +91,62 @@ class ServiceUnavailableError extends AppError {
 }
 
 /**
+ * Wrap a raw Supabase/PostgREST error into an AppError carrying an actual
+ * diagnostic message plus which query failed.
+ *
+ * FIX (opaque 500s on report/dashboard endpoints): supabase-js query
+ * errors are a plain {message, details, hint, code} object — NOT an Error
+ * instance, so they have no `.stack` at all. Several controllers
+ * (dashboard.controller.js, audit.controller.js's getSystemOverview, both
+ * of which fan out 15-40 parallel countRows/sumColumn/groupCount queries
+ * via Promise.all) were doing `if (error) throw error;` and letting that
+ * raw object propagate straight to the error handler.
+ *
+ * FIX (2): the first version of this helper still came back with
+ * "Unknown database error" for countRows() specifically, on every retry.
+ * Root cause, confirmed by reading postgrest-js's own processResponse():
+ * countRows always issues a HEAD request (`{ count: 'exact', head: true
+ * }`). Per HTTP semantics, a HEAD response body is ALWAYS empty — success
+ * or failure — so on a non-2xx response postgrest-js does
+ * `error = { message: res.text() }`, and that text is unconditionally ''
+ * for a HEAD request. There was never going to be a message/details/hint
+ * in there to fall back through, for this call shape specifically. What
+ * postgrest-js does still expose, separately from `error`, is the raw
+ * HTTP `status`/`statusText` off the same response — countRows just
+ * wasn't reading them. That status code is the only real signal available
+ * for a failed HEAD query, and it's diagnostic on its own (401/403 =
+ * auth/grants, exactly the class of bug scripts/fix_table_permissions.sql
+ * addresses; 404 = table/route genuinely doesn't exist; 5xx = server-side).
+ */
+const wrapSupabaseError = (error, context, meta = {}) => {
+  const { status, statusText } = meta;
+  const bodyDetail = error && (error.message || error.details || error.hint)
+    || (error && error.code ? `Postgres error code ${error.code}` : null);
+
+  let detail;
+  if (bodyDetail) {
+    detail = bodyDetail;
+  } else if (status) {
+    const statusHint = status === 401 || status === 403
+      ? ' — likely a missing GRANT/RLS policy for this table+role; see scripts/fix_table_permissions.sql'
+      : status === 404
+        ? ' — table or route not found (check the table actually exists / spelling)'
+        : '';
+    detail = `HTTP ${status}${statusText ? ` ${statusText}` : ''} with no response body (this happens on HEAD/count queries — Postgres/PostgREST never send a body on a HEAD response, success or failure)${statusHint}`;
+  } else {
+    detail = 'Unknown database error (empty error from Supabase client, no HTTP status available either)';
+  }
+
+  return new DatabaseError(`${context}: ${detail}`, {
+    code: error?.code,
+    details: error?.details,
+    hint: error?.hint,
+    status,
+    statusText,
+  });
+};
+
+/**
  * Format error response
  */
 const formatErrorResponse = (error) => {
@@ -139,6 +195,7 @@ module.exports = {
   RateLimitError,
   DatabaseError,
   ServiceUnavailableError,
+  wrapSupabaseError,
   formatErrorResponse,
   asyncHandler,
 };

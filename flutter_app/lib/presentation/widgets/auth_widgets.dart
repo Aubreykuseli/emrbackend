@@ -10,6 +10,7 @@ import 'package:mustteach_emr/data/models/auth/user_model.dart';
 import 'package:mustteach_emr/presentation/providers/auth_provider.dart';
 import 'package:mustteach_emr/presentation/widgets/language_selector.dart';
 import 'package:mustteach_emr/presentation/widgets/notifications/notification_bell.dart';
+import 'package:mustteach_emr/presentation/widgets/messages/message_icon.dart';
 
 /// Shared field label widget for all auth screens
 class FieldLabel extends StatelessWidget {
@@ -138,37 +139,6 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
-/// ─────────────────────────────────────────────────────────────────────────
-/// Shared attribution footer — one line, shown at the bottom of every
-/// working screen (both the auth shell and the authenticated shell embed
-/// this), rather than each screen adding its own copy.
-/// ─────────────────────────────────────────────────────────────────────────
-class AttributionFooter extends StatelessWidget {
-  /// Pass true when placed over a dark background (e.g. AuthShell's photo
-  /// backdrop) so the text/link stay legible instead of a muted dark-grey
-  /// that all but disappears against black.
-  final bool light;
-  const AttributionFooter({super.key, this.light = false});
-
-  @override
-  Widget build(BuildContext context) {
-    final color = light ? Colors.white.withOpacity(0.85) : AppTheme.inkMuted;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      alignment: Alignment.center,
-      child: Text(
-        'Developed By CyberNexus Team',
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-          color: color,
-        ),
-      ),
-    );
-  }
-}
-
 class NavLink {
   final String key;
   final String label;
@@ -274,27 +244,11 @@ class AuthenticatedShell extends ConsumerWidget {
               child: Column(
                 children: [
                   _buildHeader(context, ref, user, isMobile),
-                  Expanded(
-                    // FIX (sidebar nav scroll bug): every screen's content sits
-                    // at this exact same slot in the widget tree (Scaffold >
-                    // SafeArea > Row > Expanded > Column > Expanded > child).
-                    // Without a unique key, Flutter's PageStorage can't tell
-                    // one screen's scrollable apart from another's, so a
-                    // scroll offset saved on one screen sometimes gets
-                    // restored onto a completely different screen the next
-                    // time it's opened — the new screen appears "pre-scrolled"
-                    // and the user has to manually scroll back to the top (or
-                    // wherever the real content starts) every time. Giving
-                    // each screen's subtree a PageStorageKey keyed on its
-                    // activeNav isolates their scroll state from one another,
-                    // so every screen opens where IT was last left, not where
-                    // some other screen happened to be.
-                    child: KeyedSubtree(
-                      key: PageStorageKey<String>('shell_content_$activeNav'),
-                      child: child,
-                    ),
-                  ),
-                  const AttributionFooter(),
+                  Expanded(child: child),
+                  // ADDED (system-wide footer attribution): centered on
+                  // every authenticated screen, since they all funnel
+                  // through this one shared shell.
+                  const _AttributionFooter(),
                 ],
               ),
             ),
@@ -309,33 +263,47 @@ class AuthenticatedShell extends ConsumerWidget {
 
     switch (key) {
       case 'overview':
-      case 'incidents':
         AppRoutes.goToHomeWithInitialNav(context, key);
         return;
-      case 'reports':
-        Navigator.of(context).pushNamed(AppRoutes.reports);
+      case 'notifications':
+        Navigator.of(context).pushNamed(AppRoutes.notifications);
         return;
-      case 'interop':
-        // Route directly to the Interoperability screen instead of
-        // using the overview's initial-nav behaviour so the sidebar
-        // item opens the dedicated screen immediately.
-        Navigator.of(context).pushNamed(AppRoutes.interop);
+      case 'messages':
+        Navigator.of(context).pushNamed(AppRoutes.messages);
         return;
-      case 'audit':
-        Navigator.of(context).pushNamed(AppRoutes.audit);
+      case 'incidents':
+        // FIX (incidents screen build-out): was falling into the
+        // placeholder group above, same class of bug as
+        // 'pharmacy'/'billing'/'theatre'/'audit'/'interop'/'reports'
+        // before it. Now routes to the real IncidentsScreen.
+        Navigator.of(context).pushNamed(AppRoutes.incidents);
         return;
       case 'pharmacy':
-        // FIX (pharmacy screen build-out): was falling into the placeholder
-        // group above, same class of bug as 'billing'/'dialysis'/'imaging'
-        // before it. Now routes to the real PharmacyScreen.
+        // FIX (nav wiring audit): was falling into the placeholder group
+        // above (goToHomeWithInitialNav), even though PharmacyScreen and
+        // AppRoutes.pharmacy both exist. Now routes to the real screen.
         Navigator.of(context).pushNamed(AppRoutes.pharmacy);
         return;
       case 'billing':
-        // FIX (billing screen build-out): was falling into the placeholder
-        // group above — billing_screen.dart already existed but was never
-        // wired into AppRoutes/the nav handler. Now routes to the real
-        // BillingScreen.
+        // FIX (nav wiring audit): same class of bug as 'pharmacy' above —
+        // AppRoutes.billing already existed but the sidebar never used it.
         Navigator.of(context).pushNamed(AppRoutes.billing);
+        return;
+      case 'theatre':
+        // FIX (nav wiring audit): same class of bug as 'pharmacy' above.
+        Navigator.of(context).pushNamed(AppRoutes.theatre);
+        return;
+      case 'audit':
+        // FIX (nav wiring audit): same class of bug as 'pharmacy' above.
+        Navigator.of(context).pushNamed(AppRoutes.audit);
+        return;
+      case 'interop':
+        // FIX (nav wiring audit): same class of bug as 'pharmacy' above.
+        Navigator.of(context).pushNamed(AppRoutes.interop);
+        return;
+      case 'reports':
+        // FIX (nav wiring audit): same class of bug as 'pharmacy' above.
+        Navigator.of(context).pushNamed(AppRoutes.reports);
         return;
       case 'dialysis':
         // FIX (dialysis screen build-out): was falling into the
@@ -413,13 +381,6 @@ class AuthenticatedShell extends ConsumerWidget {
         // FIX: same as 'emergency' above — was a placeholder-only route.
         Navigator.of(context).pushNamed(AppRoutes.icu);
         return;
-      case 'theatre':
-        // FIX (theatre screen build-out): was falling into the placeholder
-        // group above (goToHomeWithInitialNav), same class of bug as
-        // 'emergency'/'icu' before it. Now routes to the real
-        // TheatreScreen.
-        Navigator.of(context).pushNamed(AppRoutes.theatre);
-        return;
       case 'users':
       case 'admin':
         Navigator.of(context).pushNamed(AppRoutes.users);
@@ -495,8 +456,6 @@ class AuthenticatedShell extends ConsumerWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  NotificationBell(compact: isMobile),
-                  SizedBox(width: isMobile ? 4 : 8),
                   AccountMenu(
                     user: user,
                     onLogout: () async {
@@ -504,6 +463,16 @@ class AuthenticatedShell extends ConsumerWidget {
                       AppRoutes.goToLogin(context);
                     },
                   ),
+                  SizedBox(width: isMobile ? 6 : 10),
+                  // FIX (notification bell wiring): NotificationBell already
+                  // existed (bell icon + unread-count badge, navigates to
+                  // AppRoutes.notifications) and NotificationsBootstrap was
+                  // already polling in main.dart, but nothing actually put
+                  // the bell in the shared header — so it never showed up
+                  // on any screen. Dropped in here.
+                  NotificationBell(compact: isMobile),
+                  SizedBox(width: isMobile ? 6 : 10),
+                  MessageIcon(compact: isMobile),
                   SizedBox(width: isMobile ? 6 : 10),
                   LanguageSelector(compact: isMobile),
                   SizedBox(width: isMobile ? 6 : 10),
@@ -894,7 +863,7 @@ class AuthShell extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           // Full-bleed background image covers entire screen incl. header area
-          Image.asset(
+          Image.network(
             'assets/images/auth_background.png',
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => Container(color: const Color(0xFF0D1117)),
@@ -1006,11 +975,46 @@ class AuthShell extends StatelessWidget {
                     ),
                   ),
                 ),
-                const AttributionFooter(light: true),
+                // ADDED (system-wide footer attribution): centered on
+                // every pre-login screen (login, password reset, etc.)
+                // that uses this shared shell. Light text since this
+                // shell sits over the dark background image/overlay,
+                // matching the header card's own styling above.
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: _AttributionFooter(light: true),
+                ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// System-wide footer attribution — centered, used by both AuthenticatedShell
+/// (every logged-in screen) and AuthShell (login/password-reset screens), so
+/// it appears on every screen in the app from a single definition.
+/// ─────────────────────────────────────────────────────────────────────────
+class _AttributionFooter extends StatelessWidget {
+  final bool light;
+  const _AttributionFooter({this.light = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Center(
+        child: Text(
+          'Developed by CyberNexus Team',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 11,
+            color: light ? Colors.white.withOpacity(0.55) : AppTheme.inkFaint,
+          ),
+        ),
       ),
     );
   }

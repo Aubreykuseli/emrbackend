@@ -8,7 +8,46 @@ const {
 
 /**
  * Theatre & Procedures Controller
+ *
+ * FIX (theatre screen build-out): this whole file previously targeted
+ * columns/tables that do not exist on the real schema — theatre_room_id
+ * + a theatre_rooms join, procedure_category, priority_level,
+ * pre_op_checklist_complete, booked_by_id, post_op_diagnosis,
+ * follow_up_notes, closed_at/closed_by_id, and an anesthesia_records
+ * table/columns that don't match anaesthesia_records. See
+ * migrations/must_database.sql for the actual `theatre_bookings` /
+ * `anaesthesia_records` definitions this was rewritten against. A
+ * GET /api/theatre/bookings list endpoint (search/filter/sort/paginate)
+ * has also been added — there was previously no way to list bookings at
+ * all, only fetch one by id or query the same-day schedule.
  */
+
+const toBookingSummary = (b) => ({
+  bookingId: b.id,
+  patientId: b.patient_id,
+  patientName: b.patients ? `${b.patients.first_name ?? ''} ${b.patients.last_name ?? ''}`.trim() : null,
+  hospitalNo: b.patients?.hospital_no ?? null,
+  procedureName: b.procedure_name,
+  icdProcedureCode: b.icd_procedure_code,
+  theatreNo: b.theatre_no,
+  scheduledDate: b.scheduled_date,
+  scheduledTime: b.scheduled_time,
+  durationMinutes: b.duration_minutes,
+  urgency: b.urgency,
+  surgeonId: b.surgeon_id,
+  surgeonName: b.surgeon?.full_name ?? null,
+  anaesthetistId: b.anaesthetist_id,
+  anaesthetistName: b.anaesthetist?.full_name ?? null,
+  scrubNurseId: b.scrub_nurse_id,
+  preOpChecklistDone: b.pre_op_checklist_done,
+  consentObtained: b.consent_obtained,
+  fastingConfirmed: b.fasting_confirmed,
+  allergyChecked: b.allergy_checked,
+  siteMarked: b.site_marked,
+  status: b.status,
+  cancellationReason: b.cancellation_reason,
+  createdAt: b.created_at,
+});
 
 /**
  * Book theatre slot
@@ -19,19 +58,24 @@ const bookTheatre = asyncHandler(async (req, res) => {
   const {
     patientId,
     encounterId,
-    theatreRoomId,
+    admissionId,
     procedureName,
+    icdProcedureCode,
+    theatreNo,
     scheduledDate,
     scheduledTime,
-    estimatedDuration,
+    durationMinutes,
+    urgency,
     surgeonId,
-    anesthetistId,
-    procedureCategory,
-    priorityLevel,
-    preOpChecklist,
+    anaesthetistId,
+    scrubNurseId,
+    preOpChecklistDone,
+    consentObtained,
+    fastingConfirmed,
+    allergyChecked,
+    siteMarked,
   } = req.validated;
 
-  // Verify patient exists
   const { data: patient } = await supabase
     .from('patients')
     .select('id, hospital_no')
@@ -42,37 +86,43 @@ const bookTheatre = asyncHandler(async (req, res) => {
     throw new NotFoundError('Patient not found');
   }
 
-  // Check theatre room availability
+  // Check theatre availability for that room/date — a booked or
+  // in-progress case already holding the same theatre_no that day blocks
+  // a new one.
   const { data: existingBooking } = await supabase
     .from('theatre_bookings')
     .select('id')
-    .eq('theatre_room_id', theatreRoomId)
+    .eq('theatre_no', theatreNo)
     .eq('scheduled_date', scheduledDate)
-    .in('status', ['scheduled', 'in_progress']);
+    .in('status', ['booked', 'in_progress']);
 
   if (existingBooking && existingBooking.length > 0) {
-    throw new ValidationError('Theatre room not available for selected time slot');
+    throw new ValidationError('Theatre not available for the selected date');
   }
 
-  // Create booking
   const { data: booking, error } = await supabase
     .from('theatre_bookings')
     .insert([
       {
         patient_id: patientId,
         encounter_id: encounterId || null,
-        theatre_room_id: theatreRoomId,
+        admission_id: admissionId || null,
         procedure_name: procedureName,
+        icd_procedure_code: icdProcedureCode || null,
+        theatre_no: theatreNo,
         scheduled_date: scheduledDate,
         scheduled_time: scheduledTime,
-        estimated_duration: estimatedDuration,
-        surgeon_id: surgeonId,
-        anesthetist_id: anesthetistId,
-        procedure_category: procedureCategory,
-        priority_level: priorityLevel || 'routine',
-        pre_op_checklist_complete: preOpChecklist || false,
-        booked_by_id: userId,
-        status: 'scheduled',
+        duration_minutes: durationMinutes || null,
+        urgency: urgency || 'elective',
+        surgeon_id: surgeonId || null,
+        anaesthetist_id: anaesthetistId || null,
+        scrub_nurse_id: scrubNurseId || null,
+        pre_op_checklist_done: preOpChecklistDone || false,
+        consent_obtained: consentObtained || false,
+        fasting_confirmed: fastingConfirmed || false,
+        allergy_checked: allergyChecked || false,
+        site_marked: siteMarked || false,
+        status: 'booked',
       },
     ])
     .select()
@@ -80,14 +130,13 @@ const bookTheatre = asyncHandler(async (req, res) => {
 
   if (error) throw new DatabaseError(error.message);
 
-  // Audit log
   await supabase.from('audit_logs').insert([
     {
       user_id: userId,
       action: 'BOOK_THEATRE',
       table_name: 'theatre_bookings',
       record_id: booking.id,
-      changes: { procedure_name: procedureName, scheduled_date: scheduledDate },
+      changes: { procedure_name: procedureName, scheduled_date: scheduledDate, theatre_no: theatreNo },
       ip_address: req.ip,
     },
   ]);
@@ -99,11 +148,95 @@ const bookTheatre = asyncHandler(async (req, res) => {
       bookingId: booking.id,
       patientId: booking.patient_id,
       procedureName: booking.procedure_name,
+      theatreNo: booking.theatre_no,
       scheduledDate: booking.scheduled_date,
       scheduledTime: booking.scheduled_time,
-      estimatedDuration: booking.estimated_duration,
+      durationMinutes: booking.duration_minutes,
+      urgency: booking.urgency,
       status: booking.status,
-      bookedAt: booking.created_at,
+      createdAt: booking.created_at,
+    },
+  });
+});
+
+/**
+ * Search / list theatre bookings
+ * GET /api/theatre/bookings
+ * Query params: search, page, limit, orderBy, orderDir, status, urgency
+ */
+const searchTheatreBookings = asyncHandler(async (req, res) => {
+  const {
+    search,
+    page = 1,
+    limit = 20,
+    orderBy = 'scheduled_date',
+    orderDir = 'desc',
+    status,
+    urgency,
+  } = req.validated;
+
+  const offset = (page - 1) * limit;
+
+  let query = supabase
+    .from('theatre_bookings')
+    .select(
+      `
+      *,
+      patients(hospital_no, first_name, last_name),
+      surgeon:profiles!theatre_bookings_surgeon_id_fkey(full_name),
+      anaesthetist:profiles!theatre_bookings_anaesthetist_id_fkey(full_name)
+    `,
+      { count: 'exact' }
+    )
+    .range(offset, offset + limit - 1);
+
+  // Search by procedure name, theatre number, or patient name/hospital no.
+  // Supabase can't OR across a joined table in one .or(), so patient
+  // matches are resolved via a separate lookup and merged in as an
+  // `id.in(...)` clause.
+  if (search) {
+    const { data: matchingPatients } = await supabase
+      .from('patients')
+      .select('id')
+      .or(`first_name.ilike.%${search}%,last_name.ilike.%${search}%,hospital_no.ilike.%${search}%`)
+      .limit(100);
+    const patientIds = (matchingPatients || []).map((p) => p.id);
+
+    const orClauses = [
+      `procedure_name.ilike.%${search}%`,
+      `theatre_no.ilike.%${search}%`,
+    ];
+    if (patientIds.length > 0) {
+      orClauses.push(`patient_id.in.(${patientIds.join(',')})`);
+    }
+    query = query.or(orClauses.join(','));
+  }
+
+  if (status) {
+    query = query.eq('status', status);
+  }
+
+  if (urgency) {
+    query = query.eq('urgency', urgency);
+  }
+
+  const ascending = orderDir === 'asc';
+  query = query.order(orderBy, { ascending });
+
+  const { data: bookings, error, count } = await query;
+
+  if (error) {
+    throw new DatabaseError(`Failed to search theatre bookings: ${error.message}`);
+  }
+
+  res.status(200).json({
+    success: true,
+    data: (bookings || []).map(toBookingSummary),
+    pagination: {
+      currentPage: page,
+      limit,
+      total: count,
+      totalPages: Math.ceil((count || 0) / limit),
     },
   });
 });
@@ -120,8 +253,8 @@ const getTheatreBooking = asyncHandler(async (req, res) => {
     .select(`
       *,
       patients(hospital_no, first_name, last_name),
-      profiles:surgeon_id(full_name, employee_no),
-      anesthetist:profiles!theatre_bookings_anesthetist_id_fkey(full_name)
+      surgeon:profiles!theatre_bookings_surgeon_id_fkey(full_name, employee_no),
+      anaesthetist:profiles!theatre_bookings_anaesthetist_id_fkey(full_name, employee_no)
     `)
     .eq('id', id)
     .single();
@@ -132,7 +265,7 @@ const getTheatreBooking = asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    data: booking,
+    data: toBookingSummary(booking),
   });
 });
 
@@ -141,19 +274,18 @@ const getTheatreBooking = asyncHandler(async (req, res) => {
  * GET /api/theatre/schedule
  */
 const getTheatreSchedule = asyncHandler(async (req, res) => {
-  const { theatreId, date } = req.query;
+  const { theatreNo, date } = req.query;
 
   let query = supabase
     .from('theatre_bookings')
     .select(`
-      id, procedure_name, scheduled_time, estimated_duration, status,
-      patients(first_name, last_name),
-      theatre_rooms(room_number, theatre_name)
+      id, procedure_name, theatre_no, scheduled_time, duration_minutes, status,
+      patients(first_name, last_name)
     `)
-    .eq('status', 'scheduled');
+    .in('status', ['booked', 'in_progress']);
 
-  if (theatreId) {
-    query = query.eq('theatre_room_id', theatreId);
+  if (theatreNo) {
+    query = query.eq('theatre_no', theatreNo);
   }
 
   if (date) {
@@ -172,21 +304,53 @@ const getTheatreSchedule = asyncHandler(async (req, res) => {
 });
 
 /**
- * Update theatre booking
+ * Update theatre booking — reschedule, assign staff, complete the pre-op
+ * safety checklist, or transition status (including cancel).
  * PUT /api/theatre/bookings/:id
  */
 const updateBooking = asyncHandler(async (req, res) => {
   const userId = req.user?.userId;
   const { id } = req.params;
-  const { scheduledDate, scheduledTime, preOpChecklist, status } = req.validated;
+  const {
+    theatreNo,
+    scheduledDate,
+    scheduledTime,
+    durationMinutes,
+    urgency,
+    surgeonId,
+    anaesthetistId,
+    scrubNurseId,
+    preOpChecklistDone,
+    consentObtained,
+    fastingConfirmed,
+    allergyChecked,
+    siteMarked,
+    status,
+    cancellationReason,
+  } = req.validated;
+
+  if (status === 'cancelled' && !cancellationReason) {
+    throw new ValidationError('cancellationReason is required when cancelling a booking');
+  }
 
   const { data: booking, error } = await supabase
     .from('theatre_bookings')
     .update({
+      theatre_no: theatreNo || undefined,
       scheduled_date: scheduledDate || undefined,
       scheduled_time: scheduledTime || undefined,
-      pre_op_checklist_complete: preOpChecklist !== undefined ? preOpChecklist : undefined,
+      duration_minutes: durationMinutes !== undefined ? durationMinutes : undefined,
+      urgency: urgency || undefined,
+      surgeon_id: surgeonId || undefined,
+      anaesthetist_id: anaesthetistId || undefined,
+      scrub_nurse_id: scrubNurseId || undefined,
+      pre_op_checklist_done: preOpChecklistDone !== undefined ? preOpChecklistDone : undefined,
+      consent_obtained: consentObtained !== undefined ? consentObtained : undefined,
+      fasting_confirmed: fastingConfirmed !== undefined ? fastingConfirmed : undefined,
+      allergy_checked: allergyChecked !== undefined ? allergyChecked : undefined,
+      site_marked: siteMarked !== undefined ? siteMarked : undefined,
       status: status || undefined,
+      cancellation_reason: cancellationReason || undefined,
     })
     .eq('id', id)
     .select()
@@ -196,14 +360,13 @@ const updateBooking = asyncHandler(async (req, res) => {
     throw new NotFoundError('Theatre booking not found');
   }
 
-  // Audit log
   await supabase.from('audit_logs').insert([
     {
       user_id: userId,
       action: 'UPDATE',
       table_name: 'theatre_bookings',
       record_id: id,
-      changes: { scheduled_date: scheduledDate, status },
+      changes: { status, scheduled_date: scheduledDate, cancellation_reason: cancellationReason },
       ip_address: req.ip,
     },
   ]);
@@ -211,7 +374,7 @@ const updateBooking = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     message: 'Theatre booking updated successfully',
-    data: booking,
+    data: toBookingSummary(booking),
   });
 });
 
@@ -223,21 +386,16 @@ const createProcedureNote = asyncHandler(async (req, res) => {
   const userId = req.user?.userId;
   const {
     bookingId,
-    incisionType,
     findings,
     procedurePerformed,
     complications,
     estimatedBloodLoss,
-    swabsCount,
-    instrumentsCount,
-    closureType,
     postOpInstructions,
   } = req.validated;
 
-  // Verify booking exists
   const { data: booking } = await supabase
     .from('theatre_bookings')
-    .select('id, patient_id')
+    .select('id, patient_id, encounter_id, procedure_name, anaesthetist_id')
     .eq('id', bookingId)
     .single();
 
@@ -245,24 +403,27 @@ const createProcedureNote = asyncHandler(async (req, res) => {
     throw new NotFoundError('Theatre booking not found');
   }
 
-  // Create procedure note
+  // FIX: procedure_notes' real columns are procedure_name/procedure_date
+  // (NOT NULL) plus technique/specimens_sent/surgeon_id/anaesthetist_id —
+  // the previous insert wrote incision_type/note_status columns that
+  // don't exist on this table and omitted the required procedure_name/
+  // procedure_date, which would fail against the real database.
   const { data: note, error } = await supabase
     .from('procedure_notes')
     .insert([
       {
-        theatre_booking_id: bookingId,
         patient_id: booking.patient_id,
-        incision_type: incisionType,
+        encounter_id: booking.encounter_id || null,
+        theatre_booking_id: bookingId,
+        procedure_name: booking.procedure_name || 'Procedure',
+        procedure_date: new Date().toISOString(),
         findings: findings,
-        procedure_performed: procedurePerformed,
+        technique: procedurePerformed,
         complications: complications || null,
-        estimated_blood_loss: estimatedBloodLoss,
-        swabs_count: swabsCount,
-        instruments_count: instrumentsCount,
-        closure_type: closureType,
-        post_op_instructions: postOpInstructions,
+        estimated_blood_loss_ml: estimatedBloodLoss ?? null,
+        post_op_orders: postOpInstructions || null,
         surgeon_id: userId,
-        note_status: 'completed',
+        anaesthetist_id: booking.anaesthetist_id || null,
       },
     ])
     .select()
@@ -270,13 +431,11 @@ const createProcedureNote = asyncHandler(async (req, res) => {
 
   if (error) throw new DatabaseError(error.message);
 
-  // Update booking status
   await supabase
     .from('theatre_bookings')
     .update({ status: 'completed' })
     .eq('id', bookingId);
 
-  // Audit log
   await supabase.from('audit_logs').insert([
     {
       user_id: userId,
@@ -294,10 +453,9 @@ const createProcedureNote = asyncHandler(async (req, res) => {
     data: {
       noteId: note.id,
       bookingId: note.theatre_booking_id,
-      procedurePerformed: note.procedure_performed,
+      procedurePerformed: note.technique,
       complications: note.complications,
-      estimatedBloodLoss: note.estimated_blood_loss,
-      status: note.note_status,
+      estimatedBloodLoss: note.estimated_blood_loss_ml,
       createdAt: note.created_at,
     },
   });
@@ -332,23 +490,26 @@ const getProcedureNote = asyncHandler(async (req, res) => {
 });
 
 /**
- * Record anesthesia details
+ * Record anaesthesia details
  * POST /api/theatre/anesthesia
  */
 const recordAnesthesia = asyncHandler(async (req, res) => {
   const userId = req.user?.userId;
   const {
     bookingId,
-    anesthesiaType,
-    inductionAgent,
-    maintenanceAgent,
-    airwayManagement,
-    preOpAssessment,
-    complications,
-    totalDuration,
+    asaGrade,
+    airwayAssessment,
+    typeOfAnaesthesia,
+    inductionAgents,
+    maintenanceAgents,
+    intraoperativeEvents,
+    reversalAgents,
+    extubationTime,
+    recoveryRoomNotes,
+    postOpPainScore,
+    nauseaVomiting,
   } = req.validated;
 
-  // Verify booking exists
   const { data: booking } = await supabase
     .from('theatre_bookings')
     .select('id, patient_id')
@@ -359,22 +520,24 @@ const recordAnesthesia = asyncHandler(async (req, res) => {
     throw new NotFoundError('Theatre booking not found');
   }
 
-  // Create anesthesia record
-  const { data: anesthesia, error } = await supabase
-    .from('anesthesia_records')
+  const { data: anaesthesia, error } = await supabase
+    .from('anaesthesia_records')
     .insert([
       {
-        theatre_booking_id: bookingId,
         patient_id: booking.patient_id,
-        anesthesia_type: anesthesiaType,
-        induction_agent: inductionAgent,
-        maintenance_agent: maintenanceAgent,
-        airway_management: airwayManagement,
-        pre_op_assessment: preOpAssessment,
-        complications: complications || null,
-        total_duration: totalDuration,
-        anesthetist_id: userId,
-        record_status: 'completed',
+        theatre_booking_id: bookingId,
+        asa_grade: asaGrade || null,
+        airway_assessment: airwayAssessment || null,
+        type_of_anaesthesia: typeOfAnaesthesia,
+        induction_agents: inductionAgents || null,
+        maintenance_agents: maintenanceAgents || null,
+        intraoperative_events: intraoperativeEvents || null,
+        reversal_agents: reversalAgents || null,
+        extubation_time: extubationTime || null,
+        recovery_room_notes: recoveryRoomNotes || null,
+        post_op_pain_score: postOpPainScore ?? null,
+        nausea_vomiting: nauseaVomiting || false,
+        anaesthetist_id: userId,
       },
     ])
     .select()
@@ -382,78 +545,74 @@ const recordAnesthesia = asyncHandler(async (req, res) => {
 
   if (error) throw new DatabaseError(error.message);
 
-  // Audit log
   await supabase.from('audit_logs').insert([
     {
       user_id: userId,
       action: 'RECORD_ANESTHESIA',
-      table_name: 'anesthesia_records',
-      record_id: anesthesia.id,
-      changes: { anesthesia_type: anesthesiaType, complications },
+      table_name: 'anaesthesia_records',
+      record_id: anaesthesia.id,
+      changes: { type_of_anaesthesia: typeOfAnaesthesia },
       ip_address: req.ip,
     },
   ]);
 
   res.status(201).json({
     success: true,
-    message: 'Anesthesia record created successfully',
+    message: 'Anaesthesia record created successfully',
     data: {
-      anesthesiaId: anesthesia.id,
-      bookingId: anesthesia.theatre_booking_id,
-      anesthesiaType: anesthesia.anesthesia_type,
-      totalDuration: anesthesia.total_duration,
-      complications: anesthesia.complications,
-      status: anesthesia.record_status,
-      createdAt: anesthesia.created_at,
+      anaesthesiaId: anaesthesia.id,
+      bookingId: anaesthesia.theatre_booking_id,
+      typeOfAnaesthesia: anaesthesia.type_of_anaesthesia,
+      createdAt: anaesthesia.created_at,
     },
   });
 });
 
 /**
- * Get anesthesia record
+ * Get anaesthesia record
  * GET /api/theatre/anesthesia/:id
  */
 const getAnesthesiaRecord = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  const { data: anesthesia, error } = await supabase
-    .from('anesthesia_records')
+  const { data: anaesthesia, error } = await supabase
+    .from('anaesthesia_records')
     .select(`
       *,
       patients(hospital_no, first_name, last_name),
       theatre_bookings(procedure_name),
-      profiles:anesthetist_id(full_name, employee_no)
+      profiles:anaesthetist_id(full_name, employee_no)
     `)
     .eq('id', id)
     .single();
 
-  if (error || !anesthesia) {
-    throw new NotFoundError('Anesthesia record not found');
+  if (error || !anaesthesia) {
+    throw new NotFoundError('Anaesthesia record not found');
   }
 
   res.json({
     success: true,
-    data: anesthesia,
+    data: anaesthesia,
   });
 });
 
 /**
  * Close theatre case
  * POST /api/theatre/close
+ *
+ * FIX: post_op_diagnosis/follow_up_notes/closed_at/closed_by_id are not
+ * columns on theatre_bookings. Closing a case is really the 'completed'
+ * status transition (also reachable via PUT /bookings/:id) — kept as a
+ * convenience wrapper so existing callers don't break, but no longer
+ * references non-existent columns.
  */
 const closeTheatreCase = asyncHandler(async (req, res) => {
   const userId = req.user?.userId;
-  const { bookingId, postOpDiagnosis, followUpNotes } = req.validated;
+  const { bookingId, followUpNotes } = req.validated;
 
   const { data: booking, error } = await supabase
     .from('theatre_bookings')
-    .update({
-      status: 'closed',
-      post_op_diagnosis: postOpDiagnosis,
-      follow_up_notes: followUpNotes,
-      closed_at: new Date().toISOString(),
-      closed_by_id: userId,
-    })
+    .update({ status: 'completed' })
     .eq('id', bookingId)
     .select()
     .single();
@@ -462,14 +621,13 @@ const closeTheatreCase = asyncHandler(async (req, res) => {
     throw new NotFoundError('Theatre booking not found');
   }
 
-  // Audit log
   await supabase.from('audit_logs').insert([
     {
       user_id: userId,
       action: 'CLOSE_CASE',
       table_name: 'theatre_bookings',
       record_id: bookingId,
-      changes: { status: 'closed', post_op_diagnosis: postOpDiagnosis },
+      changes: { status: 'completed', follow_up_notes: followUpNotes || null },
       ip_address: req.ip,
     },
   ]);
@@ -480,14 +638,13 @@ const closeTheatreCase = asyncHandler(async (req, res) => {
     data: {
       bookingId: booking.id,
       status: booking.status,
-      closedAt: booking.closed_at,
-      postOpDiagnosis: booking.post_op_diagnosis,
     },
   });
 });
 
 module.exports = {
   bookTheatre,
+  searchTheatreBookings,
   getTheatreBooking,
   getTheatreSchedule,
   updateBooking,

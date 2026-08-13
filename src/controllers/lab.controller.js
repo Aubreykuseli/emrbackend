@@ -5,10 +5,98 @@ const {
   ValidationError,
   asyncHandler,
 } = require('../utils/errors');
+const { notifyUser } = require('../services/notifications.service');
 
 /**
  * Lab Orders & Results Controller
  */
+
+/**
+ * List/search all lab orders (paginated, filterable, sortable)
+ * GET /api/lab/orders
+ *
+ * ADDED: no list-all endpoint existed — only get-by-id and per-patient
+ * lookups. The Flutter Laboratory screen's main list calls this path
+ * directly, same gap listEncounters/listVitals filled before it.
+ */
+const listLabOrders = asyncHandler(async (req, res) => {
+  const {
+    search,
+    page = 1,
+    limit = 20,
+    orderBy = 'created_at',
+    orderDir = 'desc',
+    patientId,
+    status,
+    priority,
+  } = req.validated;
+
+  const offset = (page - 1) * limit;
+  const ascending = orderDir === 'asc';
+
+  let matchingPatientIds = null;
+  if (search) {
+    const { data: matchingPatients, error: patientSearchError } = await supabase
+      .from('patients')
+      .select('id')
+      .or(
+        `hospital_no.ilike.%${search}%,first_name.ilike.%${search}%,last_name.ilike.%${search}%,national_id.ilike.%${search}%`
+      );
+
+    if (patientSearchError) {
+      throw new DatabaseError(`Failed to search lab orders: ${patientSearchError.message}`);
+    }
+    matchingPatientIds = (matchingPatients || []).map((p) => p.id);
+  }
+
+  let query = supabase
+    .from('lab_orders')
+    .select(
+      `
+      *,
+      patients!lab_orders_patient_id_fkey (id, hospital_no, first_name, last_name),
+      orderer:profiles!lab_orders_ordered_by_fkey (id, full_name)
+      `,
+      { count: 'exact' }
+    );
+
+  if (search) {
+    const orFilters = [`test_name.ilike.%${search}%`];
+    if (matchingPatientIds && matchingPatientIds.length > 0) {
+      orFilters.push(`patient_id.in.(${matchingPatientIds.join(',')})`);
+    }
+    query = query.or(orFilters.join(','));
+  }
+
+  if (patientId) query = query.eq('patient_id', patientId);
+  if (status) query = query.eq('status', status);
+  if (priority) query = query.eq('priority', priority);
+
+  if (orderBy === 'patient_name') {
+    query = query.order('last_name', { foreignTable: 'patients', ascending });
+  } else {
+    query = query.order(orderBy, { ascending });
+  }
+
+  query = query.range(offset, offset + limit - 1);
+
+  const { data: orders, error, count } = await query;
+
+  if (error) {
+    throw new DatabaseError(`Failed to fetch lab orders: ${error.message}`);
+  }
+
+  res.status(200).json({
+    success: true,
+    data: orders,
+    pagination: {
+      page,
+      limit,
+      total: count || 0,
+      pages: Math.ceil((count || 0) / limit),
+    },
+  });
+});
 
 /**
  * Create a new lab order
@@ -34,7 +122,7 @@ const createLabOrder = asyncHandler(async (req, res) => {
     .single();
 
   if (!patient) {
-    throw new NotFoundError('Patient not found');
+    throw new NotFoundError('Patient');
   }
 
   // Create lab order
@@ -98,7 +186,7 @@ const getLabOrder = asyncHandler(async (req, res) => {
     .single();
 
   if (error || !order) {
-    throw new NotFoundError('Lab order not found');
+    throw new NotFoundError('Lab order');
   }
 
   res.status(200).json({
@@ -221,14 +309,17 @@ const createLabResult = asyncHandler(async (req, res) => {
   } = req.validated;
 
   // Verify order exists
+  // ADDED (notifications build-out): also grab ordered_by so a critical
+  // result can notify the doctor who actually ordered the test, not just
+  // log a generic alerts row.
   const { data: order } = await supabase
     .from('lab_orders')
-    .select('id')
+    .select('id, ordered_by')
     .eq('id', orderId)
     .single();
 
   if (!order) {
-    throw new NotFoundError('Lab order not found');
+    throw new NotFoundError('Lab order');
   }
 
   // Create result
@@ -269,6 +360,23 @@ const createLabResult = asyncHandler(async (req, res) => {
       linked_record_type: 'lab_result',
       triggered_by: userId,
     });
+
+    // ADDED (notifications build-out): notify the ordering clinician
+    // directly (they're the one who needs to act), falling back to no-op
+    // if the order somehow has no ordered_by on file.
+    if (order.ordered_by) {
+      await notifyUser({
+        recipientId: order.ordered_by,
+        type: 'critical_lab_result',
+        severity: 'critical',
+        title: `Critical lab result: ${testName}`,
+        message: `${resultValue || ''} ${unit || ''}`.trim() || 'Critical result flagged — review immediately.',
+        link: 'lab_result_detail',
+        relatedId: result.id,
+        relatedType: 'lab_result',
+        triggeredBy: userId,
+      });
+    }
   }
 
   // Log audit
@@ -296,6 +404,100 @@ const createLabResult = asyncHandler(async (req, res) => {
 });
 
 /**
+ * List/search all lab results (paginated, filterable, sortable)
+ * GET /api/lab/results
+ *
+ * ADDED: results were previously only ever viewable nested under their
+ * order (via GET /orders/:id or GET /results/order/:orderId) — there was
+ * no way to see results across all orders/patients at once (e.g. "all
+ * critical results today"). Same shape as listLabOrders/listEncounters:
+ * search by patient/test name, filter by status/abnormal/critical,
+ * sortable, paginated.
+ */
+const listLabResults = asyncHandler(async (req, res) => {
+  const {
+    search,
+    page = 1,
+    limit = 20,
+    orderBy = 'created_at',
+    orderDir = 'desc',
+    patientId,
+    orderId,
+    resultStatus,
+    isAbnormal,
+    isCritical,
+  } = req.validated;
+
+  const offset = (page - 1) * limit;
+  const ascending = orderDir === 'asc';
+
+  let matchingPatientIds = null;
+  if (search) {
+    const { data: matchingPatients, error: patientSearchError } = await supabase
+      .from('patients')
+      .select('id')
+      .or(
+        `hospital_no.ilike.%${search}%,first_name.ilike.%${search}%,last_name.ilike.%${search}%,national_id.ilike.%${search}%`
+      );
+
+    if (patientSearchError) {
+      throw new DatabaseError(`Failed to search lab results: ${patientSearchError.message}`);
+    }
+    matchingPatientIds = (matchingPatients || []).map((p) => p.id);
+  }
+
+  let query = supabase
+    .from('lab_results')
+    .select(
+      `
+      *,
+      patients!lab_results_patient_id_fkey (id, hospital_no, first_name, last_name),
+      resulter:profiles!lab_results_resulted_by_fkey (id, full_name)
+      `,
+      { count: 'exact' }
+    );
+
+  if (search) {
+    const orFilters = [`test_name.ilike.%${search}%`];
+    if (matchingPatientIds && matchingPatientIds.length > 0) {
+      orFilters.push(`patient_id.in.(${matchingPatientIds.join(',')})`);
+    }
+    query = query.or(orFilters.join(','));
+  }
+
+  if (patientId) query = query.eq('patient_id', patientId);
+  if (orderId) query = query.eq('order_id', orderId);
+  if (resultStatus) query = query.eq('result_status', resultStatus);
+  if (isAbnormal !== undefined) query = query.eq('is_abnormal', isAbnormal);
+  if (isCritical !== undefined) query = query.eq('is_critical', isCritical);
+
+  if (orderBy === 'patient_name') {
+    query = query.order('last_name', { foreignTable: 'patients', ascending });
+  } else {
+    query = query.order(orderBy, { ascending });
+  }
+
+  query = query.range(offset, offset + limit - 1);
+
+  const { data: results, error, count } = await query;
+
+  if (error) {
+    throw new DatabaseError(`Failed to fetch lab results: ${error.message}`);
+  }
+
+  res.status(200).json({
+    success: true,
+    data: results,
+    pagination: {
+      page,
+      limit,
+      total: count || 0,
+      pages: Math.ceil((count || 0) / limit),
+    },
+  });
+});
+
+/**
  * Get lab result by ID
  * GET /api/lab/results/:id
  */
@@ -309,7 +511,7 @@ const getLabResult = asyncHandler(async (req, res) => {
     .single();
 
   if (error || !result) {
-    throw new NotFoundError('Lab result not found');
+    throw new NotFoundError('Lab result');
   }
 
   res.status(200).json({
@@ -421,12 +623,64 @@ const verifyLabResult = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * GET /api/lab/orders/changes
+ * Delta pull for the offline sync engine — same pattern as
+ * getVitalsChanges. Requires
+ * migrations/2026080203_lab_orders_offline_sync.sql to have been run
+ * first. lab_results are not covered — see that migration's scope note.
+ */
+const getLabOrderChanges = asyncHandler(async (req, res) => {
+  const { since, cursor, limit } = req.validated;
+
+  let query = supabase
+    .from('lab_orders')
+    .select(`
+      *,
+      patients!lab_orders_patient_id_fkey (first_name, last_name, hospital_no),
+      orderer:profiles!lab_orders_ordered_by_fkey (full_name)
+    `)
+    .order('updated_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(limit);
+
+  if (since) query = query.gte('updated_at', since);
+  if (cursor) query = query.gt('id', cursor);
+
+  const { data: orders, error } = await query;
+  if (error) throw new DatabaseError(`Failed to fetch lab order changes: ${error.message}`);
+
+  const hasMore = orders.length === limit;
+  const last = orders[orders.length - 1];
+
+  res.status(200).json({
+    success: true,
+    data: orders.map((o) => ({
+      ...o,
+      patient_first_name: o.patients?.first_name ?? null,
+      patient_last_name: o.patients?.last_name ?? null,
+      patient_hospital_no: o.patients?.hospital_no ?? null,
+      ordered_by_name: o.orderer?.full_name ?? null,
+      patients: undefined,
+      orderer: undefined,
+    })),
+    pagination: {
+      hasMore,
+      nextCursor: hasMore ? last?.id ?? null : null,
+      lastUpdatedAt: last?.updated_at ?? since ?? null,
+    },
+  });
+});
+
 module.exports = {
+  listLabOrders,
   createLabOrder,
   getLabOrder,
   getPatientLabOrders,
   updateLabOrder,
+  getLabOrderChanges,
   createLabResult,
+  listLabResults,
   getLabResult,
   getOrderResults,
   getPatientLabResults,

@@ -103,6 +103,41 @@ const optionalAuth = (req, res, next) => {
 };
 
 /**
+ * Route-level guard for "edit your own record, or be an admin" endpoints.
+ * FIX (RBAC audit): PUT /api/admin/users/:id previously had `authenticate`
+ * only at the route layer and relied entirely on a hand-rolled check
+ * inside the controller. That check happened to be correct, but it meant
+ * the route's actual access policy was invisible from routes.js (unlike
+ * every other admin.routes.js endpoint) and one controller refactor away
+ * from silently becoming "any authenticated user can edit any user".
+ * This puts an equivalent, explicit check back at the route layer as
+ * defense-in-depth; the controller keeps its own check too.
+ *
+ * Usage: authorizeSelfOrRoles('id', [USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN])
+ */
+const authorizeSelfOrRoles = (paramField, allowedRoles) => {
+  return (req, res, next) => {
+    if (!req.user) {
+      return next(new AuthenticationError('User not authenticated'));
+    }
+
+    const targetId = req.params[paramField];
+    const isSelf = targetId === req.user.userId;
+    const isAllowedRole = allowedRoles.includes(req.user.role);
+
+    if (!isSelf && !isAllowedRole) {
+      return next(
+        new AuthorizationError(
+          `This action requires editing your own profile or one of the following roles: ${allowedRoles.join(', ')}`
+        )
+      );
+    }
+
+    next();
+  };
+};
+
+/**
  * Verify user owns the requested resource
  * Usage: verifyResourceOwnership('patientId')
  */
@@ -156,7 +191,37 @@ const verifyDepartmentAccess = (req, res, next) => {
 
 module.exports = {
   authenticate,
+  // Allows authentication via Authorization header or `authToken`/`token` query param
+  authenticateFromQueryOrHeader: (req, res, next) => {
+    try {
+      let authHeader = req.headers.authorization;
+      let token = extractToken(authHeader);
+
+      if (!token) {
+        token = req.query?.authToken || req.query?.token;
+      }
+
+      if (!token) {
+        throw new AuthenticationError('Missing authentication token');
+      }
+
+      const decoded = verifyAccessToken(token);
+
+      req.user = {
+        userId: decoded.userId,
+        email: decoded.email,
+        role: decoded.role,
+        departmentId: decoded.departmentId,
+        token,
+      };
+
+      next();
+    } catch (error) {
+      next(error);
+    }
+  },
   authorize,
+  authorizeSelfOrRoles,
   authorizeByHierarchy,
   optionalAuth,
   verifyResourceOwnership,

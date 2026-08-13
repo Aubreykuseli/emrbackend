@@ -23,7 +23,7 @@ class AppConfig {
 
   static String get apiBaseUrl {
     if (_dartDefineApiBaseUrl.isNotEmpty) return _dartDefineApiBaseUrl;
-    if (kIsWeb) return 'https://emr-three-lac.vercel.app/api';
+    if (kIsWeb) return 'http://localhost:$_apiPort/api';
     if (Platform.isAndroid) return 'http://10.0.2.2:$_apiPort/api';
     if (Platform.isIOS) return 'http://$_lanIp:$_apiPort/api';
     return 'http://$_lanIp:$_apiPort/api';
@@ -66,13 +66,7 @@ class Endpoints {
   static const String logout = '/auth/logout';
   static const String refresh = '/auth/refresh';
   static const String changePassword = '/auth/change-password';
-  // FIX: this used to be a single '/auth/reset-password' base path with
-  // '/request', '/verify', '/confirm' suffixes tacked on at the call site
-  // (auth_repository_impl.dart) — but no matching backend route ever
-  // existed at any of those paths, so the whole "forgot password" flow
-  // 404'd end to end. Replaced with the three real endpoints implemented
-  // in auth.controller.js's forgotPassword / verifyForgotPasswordOtp /
-  // resetPasswordWithOtp (see auth.routes.js).
+  static const String resetPassword = '/auth/reset-password';
   static const String forgotPassword = '/auth/forgot-password';
   static const String forgotPasswordVerify = '/auth/forgot-password/verify';
   static const String forgotPasswordReset = '/auth/forgot-password/reset';
@@ -100,11 +94,6 @@ class Endpoints {
   static const String appointmentCancel = '/appointments';
   // Admissions
   static const String admissions = '/admissions';
-
-  // Theatre
-  static const String theatre = '/theatre';
-  static const String theatreBookings = '/theatre/bookings';
-  static const String theatreSchedule = '/theatre/schedule';
 
   // Encounters
   static const String encounters = '/encounters';
@@ -151,11 +140,6 @@ class Endpoints {
   static const String lookupDepartments = '/lookups/departments';
   static const String lookupClinicians = '/lookups/clinicians';
   static const String adminUsers = '/admin/users';
-
-  // Notifications (bell icon + notifications screen — all roles)
-  static const String notifications = '/notifications';
-  static const String notificationsUnreadCount = '/notifications/unread-count';
-  static const String notificationsReadAll = '/notifications/read-all';
   
   // Vitals
   static const String vitals = '/vitals';
@@ -166,9 +150,16 @@ class Endpoints {
   // patientDetail).
   static const String pharmacyAllergyCheck = '/pharmacy/allergy-check';
 
-  // ADDED (pharmacy screen build-out): stock item CRUD/list + locations.
-  static const String pharmacyStockItems = '/pharmacy/stock-items';
-  static const String pharmacyStockLocations = '/pharmacy/stock-locations';
+  static const String notifications = '/notifications';
+  static const String notificationsUnreadCount = '/notifications/unread-count';
+  static const String notificationsReadAll = '/notifications/read-all';
+
+  // Messages (internal staff messaging — see messages.controller.js)
+  static const String messagesDirectory = '/messages/directory';
+  static const String messagesConversations = '/messages/conversations';
+  static const String messagesUnreadCount = '/messages/unread-count';
+  static const String messagesBroadcast = '/messages/broadcast';
+  static const String messagesMessages = '/messages/messages';
 
   // Clinical notes
   static const String clinicalNotes = '/clinical-notes';
@@ -176,18 +167,36 @@ class Endpoints {
   // Dialysis / CKD program
   static const String dialysisPatients = '/dialysis/patients';
 
-  // Billing & Invoicing
-  static const String billingInvoices = '/billing/invoices';
-  static const String billingPayments = '/billing/payments';
-  static const String billingServices = '/billing/services';
-  static const String billingAdjustments = '/billing/adjustments';
+  // Dashboard (home screen)
+  static const String dashboardSummary = '/dashboard/summary';
 
-  // Audit — compliance/security review (audit.routes.js).
-  // Roles: super_admin, system_admin, medical_director,
-  // governance_officer, data_manager.
+  // Audit log + reports (used by audit_repository_impl.dart and
+  // reports_repository_impl.dart). NOTE: paths below are best-guess,
+  // inferred from this codebase's naming convention — the backend
+  // api/ source wasn't part of this upload, so verify these four
+  // against the actual Express routes before relying on them.
   static const String auditLogs = '/audit/logs';
-  static const String auditLoginAttempts = '/audit/login-attempts';
   static const String auditUserActivityReport = '/audit/reports/user-activity';
   static const String auditDataModificationsReport = '/audit/reports/data-modifications';
-  static const String auditComplianceSummary = '/audit/compliance-summary';
+  static const String auditComplianceSummary = '/audit/reports/compliance-summary';
+  static const String auditSystemOverview = '/audit/reports/system-overview';
+
+  // Billing (used by billing_repository_impl.dart). Same caveat as
+  // audit above — best-guess, verify against api/ routes.
+  static const String billingInvoices = '/billing/invoices';
+  static const String billingPayments = '/billing/payments';
+  static const String billingAdjustments = '/billing/adjustments';
+  static const String billingServices = '/billing/services';
+
+  // Pharmacy stock (used by pharmacy_repository_impl.dart). Same
+  // caveat as audit above — best-guess, verify against api/ routes.
+  static const String pharmacyStockItems = '/pharmacy/stock-items';
+  static const String pharmacyStockLocations = '/pharmacy/stock-locations';
+
+  // Theatre bookings (used by theatre_repository_impl.dart). Same
+  // caveat as audit above — best-guess, verify against api/ routes.
+  static const String theatreBookings = '/theatre/bookings';
+
+  // Incidents
+  static const String incidents = '/incidents';
 }

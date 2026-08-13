@@ -3,11 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mustteach_emr/config/theme.dart';
 import 'package:mustteach_emr/core/localization/app_strings.dart';
 import 'package:mustteach_emr/data/models/dialysis_model.dart';
-import 'package:mustteach_emr/data/models/queue/queue_lookup_models.dart';
-import 'package:mustteach_emr/presentation/providers/auth_provider.dart';
 import 'package:mustteach_emr/presentation/providers/dialysis_provider.dart';
-import 'package:mustteach_emr/presentation/providers/queue_provider.dart' show fetchPatients;
-import 'package:mustteach_emr/presentation/widgets/searchable_select_field.dart';
+import 'package:mustteach_emr/presentation/widgets/patient_picker.dart';
 
 /// Register-or-edit dialog for a dialysis-program patient. Mirrors
 /// AdmissionForm's dialog shell (same shape/constraints/button styling) —
@@ -100,6 +97,10 @@ class _DialysisPatientFormState extends ConsumerState<DialysisPatientForm> {
   }
 
   Future<void> _submit() async {
+    if (!_isEdit && (_selectedPatientId == null || _selectedPatientId!.isEmpty)) {
+      setState(() => _error = AppStrings.t(ref, 'pleaseSelectPatient'));
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
 
     setState(() {
@@ -162,7 +163,6 @@ class _DialysisPatientFormState extends ConsumerState<DialysisPatientForm> {
 
   @override
   Widget build(BuildContext context) {
-    final api = ref.read(apiClientProvider);
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(0)),
       child: ConstrainedBox(
@@ -194,20 +194,17 @@ class _DialysisPatientFormState extends ConsumerState<DialysisPatientForm> {
                       ),
                     )
                   else
-                    SearchableSelectField<PatientLookup>(
-                      label: AppStrings.t(ref, 'patientColumnHeader'),
-                      hint: AppStrings.t(ref, 'searchByNameOrHospitalNo'),
-                      prefixIcon: Icons.person_rounded,
-                      isRequired: true,
-                      requiredMessage: AppStrings.t(ref, 'pleaseSelectPatient'),
-                      initialId: _selectedPatientId,
+                    PatientPicker(
+                      initialPatientId: _selectedPatientId,
                       initialLabel: _selectedPatientLabel,
-                      fetchOptions: (q) => fetchPatients(api, q),
-                      onSelected: (opt) => setState(() {
-                        _selectedPatientId = opt?.id;
-                        _selectedPatientLabel = opt?.label;
-                        _error = null;
-                      }),
+                      onSelected: (patient) {
+                        setState(() {
+                          _selectedPatientId = patient['id']?.toString() ?? patient['patientId']?.toString();
+                          _selectedPatientLabel =
+                              '${patient['first_name'] ?? ''} ${patient['last_name'] ?? ''}'.trim();
+                          _error = null;
+                        });
+                      },
                     ),
                   const SizedBox(height: 14),
                   Row(

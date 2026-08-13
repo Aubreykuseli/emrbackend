@@ -432,12 +432,18 @@ class RolePermissions {
   ]);
 
   // ── THEATRE ───────────────────────────────────────────────────────
+  // FIX: admins could already view the whole theatre module
+  // (canAccessTheatreModule below includes superAdmin/systemAdmin) but
+  // had no write access at all — book/update/cancel were clinician-only.
+  // Admins need full CRUD here for corrections and operational oversight,
+  // matching theatre.routes.js's authorize() lists on the backend.
   static bool canBookTheatre(String? role) => _hasRole(role, [
     UserRoles.clinician, UserRoles.surgicalCoordinator, UserRoles.medicalDirector,
+    UserRoles.superAdmin, UserRoles.systemAdmin,
   ]);
 
   // Matches theatre.routes.js's PUT /bookings/:id role set exactly (same
-  // three roles as canBookTheatre, coincidentally — kept as a distinct
+  // roles as canBookTheatre, coincidentally — kept as a distinct
   // name rather than reusing canBookTheatre directly so the theatre
   // screen's update/cancel action reads clearly and doesn't silently
   // drift if the two role sets are ever split apart on the backend).
@@ -446,10 +452,12 @@ class RolePermissions {
 
   static bool canRecordProcedure(String? role) => _hasRole(role, [
     UserRoles.surgeon, UserRoles.clinician, UserRoles.medicalDirector,
+    UserRoles.superAdmin, UserRoles.systemAdmin,
   ]);
 
   static bool canRecordAnesthesia(String? role) => _hasRole(role, [
     UserRoles.anesthetist, UserRoles.medicalDirector,
+    UserRoles.superAdmin, UserRoles.systemAdmin,
   ]);
 
   // ── INCIDENTS ─────────────────────────────────────────────────────
@@ -457,6 +465,22 @@ class RolePermissions {
   static bool canManageIncidents(String? role) => _hasRole(role, [
     UserRoles.superAdmin, UserRoles.systemAdmin,
     UserRoles.medicalDirector, UserRoles.governanceOfficer,
+  ]);
+
+  // Matches incidents.routes.js's POST / role set exactly
+  // (authorize(...ALL_STAFF_ROLES) — every staff role, since anyone can
+  // report an incident). Kept as its own list, rather than reusing
+  // canManageIncidents, because reporting and governing an incident are
+  // deliberately different permission tiers on the backend.
+  static bool canReportIncident(String? role) => _hasRole(role, [
+    UserRoles.superAdmin, UserRoles.systemAdmin, UserRoles.medicalDirector,
+    UserRoles.clinician, UserRoles.clinicalOfficer, UserRoles.specialist,
+    UserRoles.surgeon, UserRoles.anesthetist, UserRoles.surgicalCoordinator,
+    UserRoles.nurse, UserRoles.icuNurse, UserRoles.pharmacist,
+    UserRoles.labScientist, UserRoles.radiologist, UserRoles.radiographer,
+    UserRoles.billingOfficer, UserRoles.receptionist, UserRoles.wardClerk,
+    UserRoles.dialysisNurse, UserRoles.dataManager, UserRoles.governanceOfficer,
+    UserRoles.student, UserRoles.supervisor,
   ]);
 
   static bool canViewIncidentReports(String? role) => _hasRole(role, [
@@ -601,6 +625,21 @@ class RolePermissions {
     UserRoles.dataManager, UserRoles.superAdmin, UserRoles.systemAdmin,
   ]);
 
+  /// FIX: interoperability screen full CRUD — matches interop.routes.js's
+  /// INTEROP_WRITE_ROLES (create/edit) and INTEROP_DELETE_ROLES (delete).
+  /// Create/edit is shared with the data_manager+admin group that already
+  /// owns MoH/HL7 export generation; delete is admins-only, same as
+  /// canDeactivateUser/canEditUser above.
+  static bool canCreateInteropRecord(String? role) => _hasRole(role, [
+    UserRoles.dataManager, UserRoles.superAdmin, UserRoles.systemAdmin,
+  ]);
+  static bool canEditInteropRecord(String? role) => _hasRole(role, [
+    UserRoles.dataManager, UserRoles.superAdmin, UserRoles.systemAdmin,
+  ]);
+  static bool canDeleteInteropRecord(String? role) => _hasRole(role, [
+    UserRoles.superAdmin, UserRoles.systemAdmin,
+  ]);
+
   // ── HOME SCREEN module-access shortcuts ──────────────────────────
   // Used by home_screen.dart to build the nav sidebar.
 
@@ -619,5 +658,15 @@ class RolePermissions {
     UserRoles.superAdmin, UserRoles.systemAdmin,
     UserRoles.governanceOfficer, UserRoles.dataManager,
     UserRoles.medicalDirector,
+  ]);
+
+  // ── MESSAGES ──────────────────────────────────────────────────────
+  // Mirrors ADMIN_ROLES in the backend's constants.js — messaging itself
+  // (direct/group) has no role gate at all: every authenticated user can
+  // message every other user. Broadcasting an announcement is the only
+  // messaging action that's role-restricted.
+  static bool canBroadcastMessages(String? role) => _hasRole(role, [
+    UserRoles.superAdmin, UserRoles.systemAdmin,
+    UserRoles.medicalDirector, UserRoles.governanceOfficer,
   ]);
 }

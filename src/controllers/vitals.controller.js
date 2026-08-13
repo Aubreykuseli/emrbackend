@@ -1,6 +1,7 @@
 const { supabase } = require('../config/supabase');
 const {
   NotFoundError,
+  AppError,
   DatabaseError,
   ValidationError,
   asyncHandler,
@@ -10,6 +11,97 @@ const {
  * Vital Signs Controller
  * Handles recording and retrieval of patient vital signs
  */
+
+/**
+ * List/search all vitals records (paginated, filterable, sortable)
+ * GET /api/vitals
+ *
+ * ADDED: no list-all endpoint existed — only per-patient
+ * (getPatientVitals) and per-encounter (getEncounterVitals) lookups. The
+ * Flutter Vitals screen's main list calls this path directly (see
+ * VitalsRepositoryImpl.searchVitals), same gap listEncounters filled for
+ * the Encounters screen.
+ */
+const listVitals = asyncHandler(async (req, res) => {
+  const {
+    search,
+    page = 1,
+    limit = 20,
+    orderBy = 'recorded_at',
+    orderDir = 'desc',
+    patientId,
+    encounterId,
+  } = req.validated;
+
+  const offset = (page - 1) * limit;
+  const ascending = orderDir === 'asc';
+
+  let matchingPatientIds = null;
+  if (search) {
+    const { data: matchingPatients, error: patientSearchError } = await supabase
+      .from('patients')
+      .select('id')
+      .or(
+        `hospital_no.ilike.%${search}%,first_name.ilike.%${search}%,last_name.ilike.%${search}%,national_id.ilike.%${search}%`
+      );
+
+    if (patientSearchError) {
+      throw new DatabaseError(`Failed to search vitals: ${patientSearchError.message}`);
+    }
+    matchingPatientIds = (matchingPatients || []).map((p) => p.id);
+  }
+
+  let query = supabase
+    .from('vitals')
+    .select(
+      `
+      *,
+      patients!vitals_patient_id_fkey (id, hospital_no, first_name, last_name),
+      recorder:profiles!vitals_recorded_by_fkey (id, full_name)
+      `,
+      { count: 'exact' }
+    );
+
+  if (search) {
+    const orFilters = [`notes.ilike.%${search}%`];
+    if (matchingPatientIds && matchingPatientIds.length > 0) {
+      orFilters.push(`patient_id.in.(${matchingPatientIds.join(',')})`);
+    }
+    query = query.or(orFilters.join(','));
+  }
+
+  if (patientId) query = query.eq('patient_id', patientId);
+  if (encounterId) query = query.eq('encounter_id', encounterId);
+
+  // patient_name isn't a column on `vitals` itself — it lives on the
+  // joined patients table, so it needs PostgREST's foreignTable ordering
+  // rather than a plain .order(), same reasoning as listEncounters'
+  // patient_name handling.
+  if (orderBy === 'patient_name') {
+    query = query.order('last_name', { foreignTable: 'patients', ascending });
+  } else {
+    query = query.order(orderBy, { ascending });
+  }
+
+  query = query.range(offset, offset + limit - 1);
+
+  const { data: vitals, error, count } = await query;
+
+  if (error) {
+    throw new DatabaseError(`Failed to fetch vitals: ${error.message}`);
+  }
+
+  res.status(200).json({
+    success: true,
+    data: vitals,
+    pagination: {
+      page,
+      limit,
+      total: count || 0,
+      pages: Math.ceil((count || 0) / limit),
+    },
+  });
+});
 
 /**
  * Record vital signs for a patient
@@ -46,7 +138,7 @@ const recordVitals = asyncHandler(async (req, res) => {
     .single();
 
   if (!patient) {
-    throw new NotFoundError('Patient not found');
+    throw new NotFoundError('Patient');
   }
 
   // Calculate BMI if weight and height provided
@@ -80,6 +172,13 @@ const recordVitals = asyncHandler(async (req, res) => {
         position: position || null,
         notes: notes || null,
         recorded_by: userId,
+        // FIX: recorded_at was never set explicitly on insert, only
+        // relied on there being a DB default. audit.controller.js's
+        // system-overview report filters on this column for "Vitals >
+        // Recorded today" (gte/lte today bounds) — if that default is
+        // ever missing/removed this silently reports 0 with no error.
+        // Set it explicitly so the report is correct regardless.
+        recorded_at: new Date().toISOString(),
       },
     ])
     .select()
@@ -132,7 +231,7 @@ const getVitals = asyncHandler(async (req, res) => {
     .single();
 
   if (error || !vitals) {
-    throw new NotFoundError('Vital signs record not found');
+    throw new NotFoundError('Vital signs record');
   }
 
   res.status(200).json({
@@ -312,7 +411,9 @@ const getLatestVitals = asyncHandler(async (req, res) => {
     .single();
 
   if (error || !vitals) {
-    throw new NotFoundError('No vital signs recorded for this patient');
+    // FIX: NotFoundError always appends " not found" — this full sentence
+    // doesn't want that suffix. Use AppError with the exact message.
+    throw new AppError('No vital signs recorded for this patient', 404);
   }
 
   res.status(200).json({
@@ -321,11 +422,61 @@ const getLatestVitals = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * GET /api/vitals/changes
+ * Delta pull for the offline sync engine — same pattern as
+ * getEncounterChanges. Requires
+ * migrations/2026080202_vitals_offline_sync.sql to have been run first.
+ */
+const getVitalsChanges = asyncHandler(async (req, res) => {
+  const { since, cursor, limit } = req.validated;
+
+  let query = supabase
+    .from('vitals')
+    .select(`
+      *,
+      patients!vitals_patient_id_fkey (first_name, last_name, hospital_no),
+      recorder:profiles!vitals_recorded_by_fkey (full_name)
+    `)
+    .order('updated_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(limit);
+
+  if (since) query = query.gte('updated_at', since);
+  if (cursor) query = query.gt('id', cursor);
+
+  const { data: vitals, error } = await query;
+  if (error) throw new DatabaseError(`Failed to fetch vitals changes: ${error.message}`);
+
+  const hasMore = vitals.length === limit;
+  const last = vitals[vitals.length - 1];
+
+  res.status(200).json({
+    success: true,
+    data: vitals.map((v) => ({
+      ...v,
+      patient_first_name: v.patients?.first_name ?? null,
+      patient_last_name: v.patients?.last_name ?? null,
+      patient_hospital_no: v.patients?.hospital_no ?? null,
+      recorded_by_name: v.recorder?.full_name ?? null,
+      patients: undefined,
+      recorder: undefined,
+    })),
+    pagination: {
+      hasMore,
+      nextCursor: hasMore ? last?.id ?? null : null,
+      lastUpdatedAt: last?.updated_at ?? since ?? null,
+    },
+  });
+});
+
 module.exports = {
+  listVitals,
   recordVitals,
   getVitals,
   getPatientVitals,
   getEncounterVitals,
   updateVitals,
   getLatestVitals,
+  getVitalsChanges,
 };

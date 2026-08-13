@@ -112,4 +112,44 @@ router.get(
   auditController.getComplianceSummary
 );
 
+/**
+ * GET /api/audit/reports/system-overview
+ * Full whole-system report: KPIs, per-module stat cards (one entry per
+ * sidebar module — patients, appointments, admissions, emergency,
+ * encounters, vitals, clinical notes, laboratory, lab results,
+ * prescriptions, nursing, imaging, pharmacy, billing, ICU, dialysis,
+ * theatre, incidents, admin/users, audit, interop), role/status/payer
+ * distributions for pie charts, and 7-day trends for line/bar charts.
+ * This backs the Reports screen. Live snapshot — not date-filtered.
+ * Roles: mirrors RolePermissions.canAccessReportsModule in the app
+ * (admin/governance/clinical roles plus pharmacist, billing officer,
+ * receptionist, lab scientist, radiologist, radiographer).
+ */
+router.get(
+  '/reports/system-overview',
+  authenticate,
+  authorize(
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.GOVERNANCE_OFFICER,
+    USER_ROLES.DATA_MANAGER,
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.SPECIALIST,
+    USER_ROLES.SURGEON,
+    USER_ROLES.ANESTHETIST,
+    USER_ROLES.SURGICAL_COORDINATOR,
+    USER_ROLES.NURSE,
+    USER_ROLES.ICU_NURSE,
+    USER_ROLES.PHARMACIST,
+    USER_ROLES.BILLING_OFFICER,
+    USER_ROLES.RECEPTIONIST,
+    USER_ROLES.LAB_SCIENTIST,
+    USER_ROLES.RADIOLOGIST,
+    USER_ROLES.RADIOGRAPHER
+  ),
+  auditController.getSystemOverview
+);
+
 module.exports = router;

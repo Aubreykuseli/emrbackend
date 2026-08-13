@@ -1,6 +1,7 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:mustteach_emr/config/routes.dart';
 import 'package:mustteach_emr/config/theme.dart';
 import 'package:mustteach_emr/core/navigation/nav_config.dart';
@@ -11,6 +12,8 @@ import 'package:mustteach_emr/data/models/appointment_model.dart';
 import 'package:mustteach_emr/presentation/providers/auth_provider.dart';
 import 'package:mustteach_emr/presentation/providers/appointment_provider.dart';
 import 'package:mustteach_emr/presentation/providers/patient_provider.dart';
+import 'package:mustteach_emr/presentation/providers/dashboard_provider.dart';
+import 'package:mustteach_emr/data/models/dashboard_model.dart';
 import 'package:mustteach_emr/presentation/widgets/auth_widgets.dart';
 import 'package:mustteach_emr/presentation/widgets/sync_status_chip.dart';
 import 'package:mustteach_emr/core/utils/role_constants.dart';
@@ -57,6 +60,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// exist outside today.
   void _loadHomeStats() {
     final user = ref.read(authProvider).user;
+    // Role-scoped summary/insight cards, charts, recent activity, and
+    // system status — computed live on the backend for every role.
+    ref.read(dashboardProvider.notifier).loadSummary();
     if (!_showPatientApptCards(user)) return;
     ref.read(patientProvider.notifier).searchPatients(page: 1, limit: 1);
     final today = DateTime.now();
@@ -114,166 +120,65 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     return navGroupsForRole(user, (key) => AppStrings.t(ref, key));
   }
 
-  List<_MetricCardData> _summaryCards(UserModel? user) {
-    final role = user?.role;
-    if (RolePermissions.isAdminRole(role) || RolePermissions.isGovernanceRole(role)) {
-      return [
-        _MetricCardData(
-          AppStrings.t(ref, 'metricActiveUsers'),
-          '184',
-          '+12%',
-          Icons.people_alt_rounded,
-          AppTheme.accent,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricPendingApprovals'),
-          '27',
-          '+4%',
-          Icons.fact_check_rounded,
-          AppTheme.warning,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricCriticalAlerts'),
-          '6',
-          '-2%',
-          Icons.warning_amber_rounded,
-          AppTheme.error,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricSystemUptime'),
-          '99.98%',
-          '+0.2%',
-          Icons.cloud_done_rounded,
-          AppTheme.primary,
-        ),
-      ];
-    }
-    if (RolePermissions.isClinicalRole(role)) {
-      return [
-        _MetricCardData(
-          AppStrings.t(ref, 'metricPatientsToday'),
-          '48',
-          '+8%',
-          Icons.emergency_rounded,
-          AppTheme.primary,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricPendingVitals'),
-          '14',
-          '+3%',
-          Icons.monitor_heart_rounded,
-          AppTheme.accent,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'cardAppointments'),
-          '19',
-          '+5%',
-          Icons.calendar_month_rounded,
-          AppTheme.warning,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricCriticalFollowUp'),
-          '3',
-          '-1%',
-          Icons.notifications_active_rounded,
-          AppTheme.error,
-        ),
-      ];
-    }
-    if (role == UserRoles.pharmacist) {
-      return [
-        _MetricCardData(
-          AppStrings.t(ref, 'metricMedicationQueue'),
-          '22',
-          '+6%',
-          Icons.medication_rounded,
-          AppTheme.primary,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricStockAlerts'),
-          '8',
-          '+2%',
-          Icons.inventory_2_rounded,
-          AppTheme.warning,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricVerifiedOrders'),
-          '91',
-          '+7%',
-          Icons.check_circle_rounded,
-          AppTheme.success,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricPendingReview'),
-          '5',
-          '-1%',
-          Icons.hourglass_top_rounded,
-          AppTheme.accent,
-        ),
-      ];
-    }
-    if (role == UserRoles.billingOfficer) {
-      return [
-        _MetricCardData(
-          AppStrings.t(ref, 'metricInvoicesDue'),
-          '31',
-          '+9%',
-          Icons.receipt_long_rounded,
-          AppTheme.warning,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricClaimsPending'),
-          '17',
-          '+3%',
-          Icons.request_quote_rounded,
-          AppTheme.accent,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricCollectionsToday'),
-          'K 240',
-          '+12%',
-          Icons.account_balance_wallet_rounded,
-          AppTheme.primary,
-        ),
-        _MetricCardData(
-          AppStrings.t(ref, 'metricOutstanding'),
-          'K 1.8M',
-          '-4%',
-          Icons.paid_rounded,
-          AppTheme.success,
-        ),
-      ];
-    }
-    return [
-      _MetricCardData(
-        AppStrings.t(ref, 'todayWorkload'),
-        '32',
-        '+5%',
-        Icons.assignment_rounded,
-        AppTheme.primary,
-      ),
-      _MetricCardData(
-        AppStrings.t(ref, 'metricOpenTasks'),
-        '11',
-        '+2%',
-        Icons.task_alt_rounded,
-        AppTheme.accent,
-      ),
-      _MetricCardData(
-        AppStrings.t(ref, 'metricOnTimeRate'),
-        '94%',
-        '+1%',
-        Icons.timeline_rounded,
-        AppTheme.success,
-      ),
-      _MetricCardData(
-        AppStrings.t(ref, 'metricQueueDepth'),
-        '7',
-        '-1%',
-        Icons.list_alt_rounded,
-        AppTheme.warning,
-      ),
-    ];
+  /// Icon/color per metric key — presentation only. The value, trend, and
+  /// which keys appear at all now come from GET /api/dashboard/summary,
+  /// computed live from the database for the caller's role.
+  static const Map<String, IconData> _metricIcons = {
+    'metricActiveUsers': Icons.people_alt_rounded,
+    'metricPendingApprovals': Icons.fact_check_rounded,
+    'metricCriticalAlerts': Icons.warning_amber_rounded,
+    'metricSystemUptime': Icons.cloud_done_rounded,
+    'metricPatientsToday': Icons.emergency_rounded,
+    'metricPendingVitals': Icons.monitor_heart_rounded,
+    'cardAppointments': Icons.calendar_month_rounded,
+    'metricCriticalFollowUp': Icons.notifications_active_rounded,
+    'metricMedicationQueue': Icons.medication_rounded,
+    'metricStockAlerts': Icons.inventory_2_rounded,
+    'metricVerifiedOrders': Icons.check_circle_rounded,
+    'metricPendingReview': Icons.hourglass_top_rounded,
+    'metricInvoicesDue': Icons.receipt_long_rounded,
+    'metricClaimsPending': Icons.request_quote_rounded,
+    'metricCollectionsToday': Icons.account_balance_wallet_rounded,
+    'metricOutstanding': Icons.paid_rounded,
+    'todayWorkload': Icons.assignment_rounded,
+    'metricOpenTasks': Icons.task_alt_rounded,
+    'metricOnTimeRate': Icons.timeline_rounded,
+    'metricQueueDepth': Icons.list_alt_rounded,
+  };
+
+  static const Map<String, Color> _metricColors = {
+    'metricActiveUsers': AppTheme.accent,
+    'metricPendingApprovals': AppTheme.warning,
+    'metricCriticalAlerts': AppTheme.error,
+    'metricSystemUptime': AppTheme.primary,
+    'metricPatientsToday': AppTheme.primary,
+    'metricPendingVitals': AppTheme.accent,
+    'cardAppointments': AppTheme.warning,
+    'metricCriticalFollowUp': AppTheme.error,
+    'metricMedicationQueue': AppTheme.primary,
+    'metricStockAlerts': AppTheme.warning,
+    'metricVerifiedOrders': AppTheme.success,
+    'metricPendingReview': AppTheme.accent,
+    'metricInvoicesDue': AppTheme.warning,
+    'metricClaimsPending': AppTheme.accent,
+    'metricCollectionsToday': AppTheme.primary,
+    'metricOutstanding': AppTheme.success,
+    'todayWorkload': AppTheme.primary,
+    'metricOpenTasks': AppTheme.accent,
+    'metricOnTimeRate': AppTheme.success,
+    'metricQueueDepth': AppTheme.warning,
+  };
+
+  List<_MetricCardData> _summaryCards(List<DashboardMetric> cards) {
+    return cards
+        .map((m) => _MetricCardData(
+              AppStrings.t(ref, m.key),
+              m.value ?? '—',
+              m.trend ?? '',
+              _metricIcons[m.key] ?? Icons.insights_rounded,
+              _metricColors[m.key] ?? AppTheme.primary,
+            ))
+        .toList();
   }
 
   List<_QuickAction> _quickActions(UserModel? user) {
@@ -368,6 +273,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       AppAlert.warning(context, AppStrings.t(ref, 'notAuthorizedModule'));
       return;
     }
+    if (key == 'notifications') {
+      Navigator.of(context).pushNamed(AppRoutes.notifications);
+      return;
+    }
+    if (key == 'messages') {
+      Navigator.of(context).pushNamed(AppRoutes.messages);
+      return;
+    }
     if (key == 'patients') {
       Navigator.of(context).pushNamed(AppRoutes.patients);
       return;
@@ -402,6 +315,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       // in-home placeholder panel below, same class of bug as
       // 'clinical-notes' before it. Now routes to the real BillingScreen.
       Navigator.of(context).pushNamed(AppRoutes.billing);
+      return;
+    }
+    if (key == 'pharmacy') {
+      // FIX (nav wiring audit): dashboard cards never handled this key,
+      // even though PharmacyScreen + AppRoutes.pharmacy exist — fell
+      // through to the placeholder in-home panel below. Now routes to
+      // the real screen, matching the sidebar's fix.
+      Navigator.of(context).pushNamed(AppRoutes.pharmacy);
+      return;
+    }
+    if (key == 'theatre') {
+      // FIX (nav wiring audit): same class of bug as 'pharmacy' above.
+      Navigator.of(context).pushNamed(AppRoutes.theatre);
+      return;
+    }
+    if (key == 'interop') {
+      // FIX (nav wiring audit): same class of bug as 'pharmacy' above.
+      Navigator.of(context).pushNamed(AppRoutes.interop);
+      return;
+    }
+    if (key == 'reports') {
+      // FIX (nav wiring audit): same class of bug as 'pharmacy' above.
+      Navigator.of(context).pushNamed(AppRoutes.reports);
+      return;
+    }
+    if (key == 'icu') {
+      // FIX (nav wiring audit): same class of bug as 'pharmacy' above —
+      // the sidebar already routed this correctly, the dashboard cards
+      // didn't.
+      Navigator.of(context).pushNamed(AppRoutes.icu);
+      return;
+    }
+    if (key == 'dialysis') {
+      // FIX (nav wiring audit): same class of bug as 'icu' above.
+      Navigator.of(context).pushNamed(AppRoutes.dialysis);
       return;
     }
     setState(() => _activeNav = key);
@@ -731,6 +679,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              _buildWelcomeCard(context, user, isMobile),
+              const SizedBox(height: 12),
               _buildModuleHeader(context, groups, isMobile),
               const SizedBox(height: 12),
               if (isLoading)
@@ -741,6 +691,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 _buildPatientApptCards(context, user, isMobile),
                 if (_showPatientApptCards(user)) const SizedBox(height: 14),
                 _buildChartsSection(context, isMobile),
+                const SizedBox(height: 14),
+                _buildRoleInsightsSection(context, isMobile),
                 const SizedBox(height: 14),
                 _buildBottomSection(context, user, isMobile, groups),
               ],
@@ -865,6 +817,83 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
+  static final DateFormat _todayFmt = DateFormat('EEEE, d MMMM yyyy');
+  static final DateFormat _memberSinceFmt = DateFormat('MMMM yyyy');
+
+  Widget _buildWelcomeCard(BuildContext context, UserModel? user, bool isMobile) {
+    final name = user?.firstName.isNotEmpty == true ? user!.firstName : 'there';
+    final greeting = '${AppStrings.t(ref, 'welcomeBack')}, $name';
+    final roleLabel = user?.role != null ? UserRoles.label(user!.role) : '—';
+    final todayStr = _todayFmt.format(DateTime.now());
+    final memberSince = user != null
+        ? AppStrings.t(ref, 'memberSinceTemplate')
+            .replaceFirst('{date}', _memberSinceFmt.format(user.createdAt))
+        : null;
+
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: isMobile ? 14 : 18,
+        vertical: isMobile ? 14 : 16,
+      ),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(0),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          CircleAvatar(
+            radius: isMobile ? 22 : 26,
+            backgroundColor: AppTheme.accentMuted,
+            backgroundImage: (user?.imageUrl?.isNotEmpty == true)
+                ? NetworkImage(user!.imageUrl!)
+                : null,
+            child: (user?.imageUrl?.isNotEmpty != true)
+                ? Text(
+                    user?.initials ?? '??',
+                    style: TextStyle(
+                      color: AppTheme.accent,
+                      fontSize: isMobile ? 14 : 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  )
+                : null,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  greeting,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (user?.role != null)
+                      _WelcomeChip(icon: Icons.badge_outlined, label: roleLabel),
+                    _WelcomeChip(icon: Icons.calendar_today_rounded, label: todayStr),
+                    if (memberSince != null)
+                      _WelcomeChip(icon: Icons.event_available_rounded, label: memberSince),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildModuleHeader(
     BuildContext context,
     List<ModuleGroup> groups,
@@ -930,7 +959,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Widget _buildStatsGrid(BuildContext context, UserModel? user, bool isMobile) {
-    final cards = _summaryCards(user);
+    final dashboardState = ref.watch(dashboardProvider);
+    final cards = _summaryCards(dashboardState.summary?.summaryCards ?? const []);
+    if (dashboardState.isLoading && cards.isEmpty) {
+      return _buildSkeletonLoaders(isMobile);
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = _metricGridColumns(constraints.maxWidth, cards.length);
@@ -995,6 +1028,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Widget _buildLineChartCard(BuildContext context) {
+    final trend = ref.watch(dashboardProvider).summary?.charts.dailyTrend ?? const <double>[];
+    final spots = trend.isEmpty
+        ? const [FlSpot(0, 0)]
+        : [for (int i = 0; i < trend.length; i++) FlSpot(i.toDouble(), trend[i])];
+    final maxY = (trend.isEmpty ? 10.0 : trend.reduce((a, b) => a > b ? a : b) * 1.3)
+        .clamp(10.0, double.infinity);
     return _PanelCard(
       title: AppStrings.t(ref, 'dailyTrendTitle'),
       subtitle: AppStrings.t(ref, 'careActivityLast7Days'),
@@ -1008,20 +1047,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 borderData: FlBorderData(show: false),
                 titlesData: FlTitlesData(show: false),
                 minX: 0,
-                maxX: 6,
+                maxX: (spots.length - 1).clamp(0, 6).toDouble(),
                 minY: 0,
-                maxY: 40,
+                maxY: maxY,
                 lineBarsData: [
                   LineChartBarData(
-                    spots: const [
-                      FlSpot(0, 10),
-                      FlSpot(1, 14),
-                      FlSpot(2, 12),
-                      FlSpot(3, 18),
-                      FlSpot(4, 22),
-                      FlSpot(5, 17),
-                      FlSpot(6, 24),
-                    ],
+                    spots: spots,
                     isCurved: true,
                     color: AppTheme.accent,
                     barWidth: 3,
@@ -1059,6 +1090,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Widget _buildPieChartCard(BuildContext context) {
+    final mix = ref.watch(dashboardProvider).summary?.charts.workloadMix;
+    final care = mix?.care ?? 0;
+    final admin = mix?.admin ?? 0;
+    final ops = mix?.ops ?? 0;
+    final hasData = (care + admin + ops) > 0;
     return _PanelCard(
       title: AppStrings.t(ref, 'workloadMixTitle'),
       subtitle: AppStrings.t(ref, 'priorityDistributionTitle'),
@@ -1073,19 +1109,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 sections: [
                   PieChartSectionData(
                     color: AppTheme.primary,
-                    value: 45,
+                    value: hasData ? care.toDouble() : 1,
                     title: '',
                     radius: 50,
                   ),
                   PieChartSectionData(
                     color: AppTheme.accent,
-                    value: 30,
+                    value: hasData ? admin.toDouble() : 1,
                     title: '',
                     radius: 50,
                   ),
                   PieChartSectionData(
                     color: AppTheme.warning,
-                    value: 25,
+                    value: hasData ? ops.toDouble() : 1,
                     title: '',
                     radius: 50,
                   ),
@@ -1097,11 +1133,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _legendItem(AppStrings.t(ref, 'careShort'), AppTheme.primary, 45),
+              _legendItem(AppStrings.t(ref, 'careShort'), AppTheme.primary, care),
               const SizedBox(width: 12),
-              _legendItem(AppStrings.t(ref, 'adminLabelShort'), AppTheme.accent, 30),
+              _legendItem(AppStrings.t(ref, 'adminLabelShort'), AppTheme.accent, admin),
               const SizedBox(width: 12),
-              _legendItem(AppStrings.t(ref, 'opsShort'), AppTheme.warning, 25),
+              _legendItem(AppStrings.t(ref, 'opsShort'), AppTheme.warning, ops),
             ],
           ),
         ],
@@ -1131,6 +1167,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Widget _buildBarChartCard(BuildContext context) {
+    final days = ref.watch(dashboardProvider).summary?.charts.admissionsVsDischarges ??
+        const <DashboardDayCount>[];
+    final groups = [
+      for (int i = 0; i < days.length; i++)
+        _barGroup(i, days[i].admissions.toDouble(), days[i].discharges.toDouble()),
+    ];
+    final maxVal = days.isEmpty
+        ? 10.0
+        : days
+            .expand((d) => [d.admissions, d.discharges])
+            .fold<double>(0, (m, v) => v > m ? v.toDouble() : m);
     return _PanelCard(
       title: AppStrings.t(ref, 'admissionsVsDischargesTitle'),
       subtitle: AppStrings.t(ref, 'last7DaysActivity'),
@@ -1141,19 +1188,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             child: BarChart(
               BarChartData(
                 alignment: BarChartAlignment.spaceAround,
-                maxY: 30,
+                maxY: (maxVal * 1.3).clamp(10.0, double.infinity),
                 barTouchData: BarTouchData(enabled: false),
                 titlesData: FlTitlesData(show: false),
                 borderData: FlBorderData(show: false),
-                barGroups: [
-                  _barGroup(0, 18, 12),
-                  _barGroup(1, 22, 16),
-                  _barGroup(2, 20, 14),
-                  _barGroup(3, 24, 18),
-                  _barGroup(4, 26, 20),
-                  _barGroup(5, 23, 18),
-                  _barGroup(6, 27, 22),
-                ],
+                barGroups: groups,
               ),
             ),
           ),
@@ -1225,10 +1264,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Widget _buildRoleInsightsSection(
     BuildContext context,
-    UserModel? user,
     bool isMobile,
   ) {
-    final cards = _insightCards(user);
+    final dashboardState = ref.watch(dashboardProvider);
+    final cards = _insightCards(dashboardState.summary?.insightCards ?? const []);
+    if (cards.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1266,116 +1306,72 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  List<_InsightCardData> _insightCards(UserModel? user) {
-    final role = user?.role;
-    if (RolePermissions.isAdminRole(role) || RolePermissions.isGovernanceRole(role)) {
-      return [
-        _InsightCardData(
-          AppStrings.t(ref, 'metricApprovalPipeline'),
-          AppStrings.t(ref, 'requestsPendingReviewTemplate').replaceFirst('{n}', '24'),
-          Icons.fact_check_rounded,
-          AppTheme.warning,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'metricComplianceAlerts'),
-          AppStrings.t(ref, 'criticalIssuesCountTemplate').replaceFirst('{n}', '3'),
-          Icons.warning_amber_rounded,
-          AppTheme.error,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'metricLiveIntegrations'),
-          AppStrings.t(ref, 'activeFeedsCountTemplate').replaceFirst('{n}', '6'),
-          Icons.sync_alt_rounded,
-          AppTheme.accent,
-        ),
-      ];
-    }
-    if (RolePermissions.isClinicalRole(role)) {
-      return [
-        _InsightCardData(
-          AppStrings.t(ref, 'metricHighRiskPatients'),
-          AppStrings.t(ref, 'underWatchCountTemplate').replaceFirst('{n}', '8'),
-          Icons.health_and_safety_rounded,
-          AppTheme.error,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'metricRoundsDue'),
-          AppStrings.t(ref, 'wardsLeftCountTemplate').replaceFirst('{n}', '4'),
-          Icons.local_hospital_rounded,
-          AppTheme.primary,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'metricOpenOrders'),
-          AppStrings.t(ref, 'awaitingSignatureCountTemplate').replaceFirst('{n}', '12'),
-          Icons.note_alt_rounded,
-          AppTheme.accent,
-        ),
-      ];
-    }
-    if (role == UserRoles.pharmacist) {
-      return [
-        _InsightCardData(
-          AppStrings.t(ref, 'metricStockLow'),
-          AppStrings.t(ref, 'itemsBelowThresholdTemplate').replaceFirst('{n}', '5'),
-          Icons.inventory_2_rounded,
-          AppTheme.warning,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'metricDispensingRate'),
-          AppStrings.t(ref, 'onTimePercentTemplate').replaceFirst('{n}', '82'),
-          Icons.local_pharmacy_rounded,
-          AppTheme.primary,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'metricPendingChecks'),
-          AppStrings.t(ref, 'prescriptionsCountTemplate').replaceFirst('{n}', '9'),
-          Icons.check_circle_rounded,
-          AppTheme.accent,
-        ),
-      ];
-    }
-    if (role == UserRoles.billingOfficer) {
-      return [
-        _InsightCardData(
-          AppStrings.t(ref, 'metricOverdueClaims'),
-          AppStrings.t(ref, 'casesCountTemplate').replaceFirst('{n}', '17'),
-          Icons.receipt_long_rounded,
-          AppTheme.error,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'metricCashToday'),
-          'K 240',
-          Icons.account_balance_wallet_rounded,
-          AppTheme.primary,
-        ),
-        _InsightCardData(
-          AppStrings.t(ref, 'balanceTrendLabel'),
-          AppStrings.t(ref, 'growthPercentTemplate').replaceFirst('{n}', '2.4'),
-          Icons.trending_up_rounded,
-          AppTheme.accent,
-        ),
-      ];
-    }
-    return [
-      _InsightCardData(
-        AppStrings.t(ref, 'metricOpenTasks'),
-        AppStrings.t(ref, 'itemsPendingCountTemplate').replaceFirst('{n}', '10'),
-        Icons.task_alt_rounded,
-        AppTheme.primary,
-      ),
-      _InsightCardData(
-        AppStrings.t(ref, 'notificationsLabel'),
-        AppStrings.t(ref, 'unreadCountTemplate').replaceFirst('{n}', '5'),
-        Icons.notifications_active_rounded,
-        AppTheme.accent,
-      ),
-      _InsightCardData(
-        AppStrings.t(ref, 'systemStatusLabel'),
-        AppStrings.t(ref, 'allSystemsNominal'),
-        Icons.cloud_done_rounded,
-        AppTheme.success,
-      ),
-    ];
+  static const Map<String, IconData> _insightIcons = {
+    'metricApprovalPipeline': Icons.fact_check_rounded,
+    'metricComplianceAlerts': Icons.warning_amber_rounded,
+    'metricLiveIntegrations': Icons.sync_alt_rounded,
+    'metricHighRiskPatients': Icons.health_and_safety_rounded,
+    'metricRoundsDue': Icons.local_hospital_rounded,
+    'metricOpenOrders': Icons.note_alt_rounded,
+    'metricStockLow': Icons.inventory_2_rounded,
+    'metricDispensingRate': Icons.local_pharmacy_rounded,
+    'metricPendingChecks': Icons.check_circle_rounded,
+    'metricOverdueClaims': Icons.receipt_long_rounded,
+    'metricCashToday': Icons.account_balance_wallet_rounded,
+    'balanceTrendLabel': Icons.trending_up_rounded,
+    'metricOpenTasks': Icons.task_alt_rounded,
+    'notificationsLabel': Icons.notifications_active_rounded,
+    'systemStatusLabel': Icons.cloud_done_rounded,
+  };
+
+  static const Map<String, Color> _insightColors = {
+    'metricApprovalPipeline': AppTheme.warning,
+    'metricComplianceAlerts': AppTheme.error,
+    'metricLiveIntegrations': AppTheme.accent,
+    'metricHighRiskPatients': AppTheme.error,
+    'metricRoundsDue': AppTheme.primary,
+    'metricOpenOrders': AppTheme.accent,
+    'metricStockLow': AppTheme.warning,
+    'metricDispensingRate': AppTheme.primary,
+    'metricPendingChecks': AppTheme.accent,
+    'metricOverdueClaims': AppTheme.error,
+    'metricCashToday': AppTheme.primary,
+    'balanceTrendLabel': AppTheme.accent,
+    'metricOpenTasks': AppTheme.primary,
+    'notificationsLabel': AppTheme.accent,
+    'systemStatusLabel': AppTheme.success,
+  };
+
+  List<_InsightCardData> _insightCards(List<DashboardMetric> cards) {
+    return cards.map((m) {
+      final desc = m.templateKey != null
+          ? AppStrings.t(ref, m.templateKey!).replaceFirst('{n}', '${m.n ?? 0}')
+          : (m.key == 'systemStatusLabel'
+              ? AppStrings.t(ref, 'allSystemsNominal')
+              : (m.value ?? ''));
+      return _InsightCardData(
+        AppStrings.t(ref, m.key),
+        desc,
+        _insightIcons[m.key] ?? Icons.insights_rounded,
+        _insightColors[m.key] ?? AppTheme.primary,
+      );
+    }).toList();
+  }
+
+  static const List<Color> _activityColors = [AppTheme.success, AppTheme.accent, AppTheme.warning];
+
+  String _formatActivityAction(DashboardActivityEntry entry) {
+    final verb = entry.action.split('_').map((w) {
+      if (w.isEmpty) return w;
+      return '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}';
+    }).join(' ');
+    if (entry.tableName == null || entry.tableName!.isEmpty) return verb;
+    final table = entry.tableName!.replaceAll('_', ' ');
+    return '$verb — $table';
+  }
+
+  String _formatActivityTime(DateTime time) {
+    return '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
   }
 
   Widget _buildBottomSection(
@@ -1384,18 +1380,31 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     bool isMobile,
     List<ModuleGroup> groups,
   ) {
+    final activity = ref.watch(dashboardProvider).summary?.recentActivity ??
+        const <DashboardActivityEntry>[];
     return _PanelCard(
       title: AppStrings.t(ref, 'recentActivityTitle'),
       subtitle: AppStrings.t(ref, 'latestWorkUpdates'),
-      child: Column(
-        children: [
-          _ActivityRow(AppStrings.t(ref, 'patientReviewCompleted'), '08:25', AppTheme.success),
-          const Divider(height: 1),
-          _ActivityRow(AppStrings.t(ref, 'newAppointmentBooked'), '09:40', AppTheme.accent),
-          const Divider(height: 1),
-          _ActivityRow(AppStrings.t(ref, 'metricLabResultsAcknowledged'), '10:12', AppTheme.warning),
-        ],
-      ),
+      child: activity.isEmpty
+          ? Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                AppStrings.t(ref, 'noRecentActivity'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            )
+          : Column(
+              children: [
+                for (int i = 0; i < activity.length; i++) ...[
+                  if (i > 0) const Divider(height: 1),
+                  _ActivityRow(
+                    _formatActivityAction(activity[i]),
+                    _formatActivityTime(activity[i].time),
+                    _activityColors[i % _activityColors.length],
+                  ),
+                ],
+              ],
+            ),
     );
   }
 
@@ -1511,6 +1520,35 @@ class _PanelCard extends StatelessWidget {
           ],
           const SizedBox(height: 8),
           child,
+        ],
+      ),
+    );
+  }
+}
+
+class _WelcomeChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  const _WelcomeChip({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppTheme.canvas,
+        borderRadius: BorderRadius.circular(0),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: AppTheme.inkMuted),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+          ),
         ],
       ),
     );

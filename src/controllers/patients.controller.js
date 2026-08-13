@@ -1,3 +1,4 @@
+const path = require('path');
 const { supabase } = require('../config/supabase');
 const {
   NotFoundError,
@@ -7,6 +8,63 @@ const {
   asyncHandler,
 } = require('../utils/errors');
 const { PAGINATION, AUDIT_ACTIONS } = require('../utils/constants');
+const { checkMutation, recordMutation } = require('../utils/mutationLedger');
+
+/**
+ * Shape a patient row into the same response shape returned by
+ * registerPatient, used both for normal responses and for idempotent-replay
+ * short-circuits (see mutationId handling below).
+ */
+const toRegisterResponseData = (patient) => ({
+  patientId: patient.id,
+  hospitalNo: patient.hospital_no,
+  firstName: patient.first_name,
+  lastName: patient.last_name,
+  dateOfBirth: patient.date_of_birth,
+});
+
+const toUpdateResponseData = (patient) => ({
+  patientId: patient.id,
+  hospitalNo: patient.hospital_no,
+  firstName: patient.first_name,
+  middleName: patient.middle_name,
+  lastName: patient.last_name,
+  nationalId: patient.national_id,
+  passportNo: patient.passport_no,
+  ageYears: patient.age_years,
+  dateOfBirth: patient.date_of_birth,
+  sex: patient.sex,
+  genderIdentity: patient.gender_identity,
+  phone: patient.phone,
+  phoneAlt: patient.phone_alt,
+  email: patient.email,
+  address: patient.address,
+  village: patient.village,
+  traditionalAuthority: patient.traditional_authority,
+  district: patient.district,
+  region: patient.region,
+  country: patient.country,
+  occupation: patient.occupation,
+  schoolWorkplace: patient.school_workplace,
+  religion: patient.religion,
+  category: patient.category,
+  nokName: patient.nok_name,
+  nokPhone: patient.nok_phone,
+  nokRelationship: patient.nok_relationship,
+  nokAddress: patient.nok_address,
+  imageUrl: patient.image_url,
+  referralSource: patient.referral_source,
+  referralSourceType: patient.referral_source_type,
+  isDeceased: patient.is_deceased,
+  dateOfDeath: patient.date_of_death,
+  biometricEnrolled: patient.biometric_enrolled,
+  biometricRef: patient.biometric_ref,
+  createdAt: patient.created_at,
+  updatedAt: patient.updated_at,
+  // version is what makes the offline conflict path work: the client must
+  // echo this back as baseVersion on its next update to this record.
+  version: patient.version,
+});
 
 /**
  * Patient Management Controller
@@ -29,16 +87,53 @@ const registerPatient = asyncHandler(async (req, res) => {
     nationalId,
     passportNo,
     phone,
+    phoneAlt,
     email,
     address,
+    imageUrl,
     village,
+    traditionalAuthority,
     district,
     region,
+    country,
+    occupation,
+    schoolWorkplace,
+    religion,
     nok_name,
     nok_phone,
     nok_relationship,
+    nok_address,
+    referralSource,
+    referralSourceType,
+    isDeceased,
+    dateOfDeath,
+    biometricEnrolled,
+    biometricRef,
     category,
+    mutationId,
   } = req.validated;
+
+  // Idempotent replay: if this exact offline-created mutation was already
+  // applied (client retry after a dropped response, or the sync engine
+  // replaying an outbox entry after an app restart), return the original
+  // result instead of creating a second patient record.
+  if (mutationId) {
+    const existingMutation = await checkMutation(mutationId);
+    if (existingMutation.applied && existingMutation.entityId) {
+      const { data: existingPatient } = await supabase
+        .from('patients')
+        .select('*')
+        .eq('id', existingMutation.entityId)
+        .single();
+      if (existingPatient) {
+        return res.status(201).json({
+          success: true,
+          message: 'Patient registered successfully',
+          data: toRegisterResponseData(existingPatient),
+        });
+      }
+    }
+  }
 
   // Check for duplicate patients by national ID
   if (nationalId) {
@@ -68,16 +163,29 @@ const registerPatient = asyncHandler(async (req, res) => {
       national_id: nationalId,
       passport_no: passportNo,
       phone,
+      phone_alt: phoneAlt,
       email,
       address,
       village,
-      traditional_authority: null,
+      traditional_authority: traditionalAuthority,
       district,
       region,
+      country,
+      occupation,
+      school_workplace: schoolWorkplace,
+      religion,
       category,
       nok_name,
       nok_phone,
       nok_relationship,
+      nok_address,
+      referral_source: referralSource,
+      referral_source_type: referralSourceType,
+      image_url: imageUrl,
+      is_deceased: isDeceased,
+      date_of_death: dateOfDeath,
+      biometric_enrolled: biometricEnrolled,
+      biometric_ref: biometricRef,
       registered_by: userId,
     })
     .select()
@@ -98,16 +206,20 @@ const registerPatient = asyncHandler(async (req, res) => {
     user_agent: req.auditContext.userAgent,
   });
 
+  if (mutationId) {
+    await recordMutation({
+      mutationId,
+      entityType: 'patient',
+      entityId: patient.id,
+      operation: 'create',
+      appliedBy: userId,
+    });
+  }
+
   res.status(201).json({
     success: true,
     message: 'Patient registered successfully',
-    data: {
-      patientId: patient.id,
-      hospitalNo: patient.hospital_no,
-      firstName: patient.first_name,
-      lastName: patient.last_name,
-      dateOfBirth: patient.date_of_birth,
-    },
+    data: toRegisterResponseData(patient),
   });
 });
 
@@ -116,7 +228,15 @@ const registerPatient = asyncHandler(async (req, res) => {
  * GET /api/patients
  */
 const searchPatients = asyncHandler(async (req, res) => {
-  const { search, page = 1, limit = 20, orderBy = 'created_at' } = req.validated;
+  const {
+    search,
+    page = 1,
+    limit = 20,
+    orderBy = 'created_at',
+    orderDir = 'desc',
+    category,
+    sex,
+  } = req.validated;
 
   const offset = (page - 1) * limit;
 
@@ -133,8 +253,15 @@ const searchPatients = asyncHandler(async (req, res) => {
     );
   }
 
-  // Sort
-  const ascending = orderBy === 'first_name';
+  if (category) {
+    query = query.eq('category', category);
+  }
+
+  if (sex) {
+    query = query.eq('sex', sex);
+  }
+
+  const ascending = orderDir === 'asc';
   query = query.order(orderBy, { ascending });
 
   const { data: patients, error, count } = await query;
@@ -149,12 +276,24 @@ const searchPatients = asyncHandler(async (req, res) => {
       patientId: p.id,
       hospitalNo: p.hospital_no,
       firstName: p.first_name,
+      middleName: p.middle_name,
       lastName: p.last_name,
       nationalId: p.national_id,
+      passportNo: p.passport_no,
+      ageYears: p.age_years,
       phone: p.phone,
-      dateOfBirth: p.date_of_birth,
+      email: p.email,
+      address: p.address,
+      village: p.village,
+      district: p.district,
+      region: p.region,
       sex: p.sex,
+      genderIdentity: p.gender_identity,
       category: p.category,
+      nokName: p.nok_name,
+      nokPhone: p.nok_phone,
+      nokRelationship: p.nok_relationship,
+      imageUrl: p.image_url,
       createdAt: p.created_at,
     })),
     pagination: {
@@ -222,25 +361,46 @@ const getPatient = asyncHandler(async (req, res) => {
       patientId: patient.id,
       hospitalNo: patient.hospital_no,
       firstName: patient.first_name,
+      middleName: patient.middle_name,
       lastName: patient.last_name,
-      dateOfBirth: patient.date_of_birth,
-      age: patient.age_years,
-      sex: patient.sex,
       nationalId: patient.national_id,
+      passportNo: patient.passport_no,
+      ageYears: patient.age_years,
+      dateOfBirth: patient.date_of_birth,
+      sex: patient.sex,
+      genderIdentity: patient.gender_identity,
       phone: patient.phone,
       email: patient.email,
       address: patient.address,
+      imageUrl: patient.image_url,
+      village: patient.village,
+      traditionalAuthority: patient.traditional_authority,
       district: patient.district,
       region: patient.region,
+      country: patient.country,
+      occupation: patient.occupation,
+      schoolWorkplace: patient.school_workplace,
+      religion: patient.religion,
       category: patient.category,
+      nokName: patient.nok_name,
+      nokPhone: patient.nok_phone,
+      nokRelationship: patient.nok_relationship,
+      nokAddress: patient.nok_address,
+      phoneAlt: patient.phone_alt,
+      referralSource: patient.referral_source,
+      referralSourceType: patient.referral_source_type,
+      biometricEnrolled: patient.biometric_enrolled,
+      biometricRef: patient.biometric_ref,
       nextOfKin: {
         name: patient.nok_name,
         phone: patient.nok_phone,
         relationship: patient.nok_relationship,
+        address: patient.nok_address,
       },
       isDeceased: patient.is_deceased,
       dateOfDeath: patient.date_of_death,
       createdAt: patient.created_at,
+      updatedAt: patient.updated_at,
       registeredBy: patient.registered_by?.full_name,
       allergies: allergies || [],
       currentMedications: medications || [],
@@ -257,8 +417,10 @@ const getPatient = asyncHandler(async (req, res) => {
 const updatePatient = asyncHandler(async (req, res) => {
   const userId = req.user?.userId;
   const { id } = req.params;
+  const validated = req.validated;
+  const { mutationId, baseVersion } = validated;
 
-  // Get current patient data for audit
+  // Get current patient data for audit + conflict check
   const { data: currentPatient, error: getError } = await supabase
     .from('patients')
     .select('*')
@@ -269,8 +431,54 @@ const updatePatient = asyncHandler(async (req, res) => {
     throw new NotFoundError('Patient');
   }
 
+  // Idempotent replay: this exact mutation already went through (client
+  // retry, or the sync engine replaying the outbox after an app restart).
+  // Return the current row rather than re-applying — re-applying an update
+  // whose base_version has since moved on would incorrectly look like a
+  // fresh conflict against a mutation that already succeeded.
+  if (mutationId) {
+    const existingMutation = await checkMutation(mutationId);
+    if (existingMutation.applied) {
+      return res.status(200).json({
+        success: true,
+        message: 'Patient updated successfully',
+        data: toUpdateResponseData(currentPatient),
+      });
+    }
+  }
+
+  // Optimistic concurrency check: offline/sync callers send the version
+  // they last saw (baseVersion). If the server's current version has moved
+  // on since then, someone else changed this patient first — surface a
+  // conflict rather than silently overwriting their change. Online-only
+  // callers that don't send baseVersion (e.g. direct web-admin edits made
+  // before this field existed) skip the check, preserving current behavior.
+  if (baseVersion !== undefined && currentPatient.version !== baseVersion) {
+    if (mutationId) {
+      await recordMutation({
+        mutationId,
+        entityType: 'patient',
+        entityId: id,
+        operation: 'update',
+        appliedBy: userId,
+        resultStatus: 'conflict',
+      });
+    }
+    const conflictError = new ConflictError(
+      `Patient record was modified by someone else (server version ${currentPatient.version}, you had ${baseVersion}). Refresh and reapply your change.`
+    );
+    // Surfaced under `details` in the standard error envelope (see
+    // formatErrorResponse) so the client's Conflict Resolution screen can
+    // show "server's version" without a second round-trip.
+    conflictError.details = {
+      serverVersion: currentPatient.version,
+      yourVersion: baseVersion,
+      serverState: toUpdateResponseData(currentPatient),
+    };
+    throw conflictError;
+  }
+
   const updateData = {};
-  const validated = req.validated;
 
   // Map validated fields to database columns
   if (validated.firstName) updateData.first_name = validated.firstName;
@@ -278,13 +486,34 @@ const updatePatient = asyncHandler(async (req, res) => {
   if (validated.lastName) updateData.last_name = validated.lastName;
   if (validated.dateOfBirth !== undefined) updateData.date_of_birth = validated.dateOfBirth;
   if (validated.phone !== undefined) updateData.phone = validated.phone;
+  if (validated.phoneAlt !== undefined) updateData.phone_alt = validated.phoneAlt;
   if (validated.email !== undefined) updateData.email = validated.email;
   if (validated.address !== undefined) updateData.address = validated.address;
+  if (validated.village !== undefined) updateData.village = validated.village;
+  if (validated.traditionalAuthority !== undefined) updateData.traditional_authority = validated.traditionalAuthority;
+  if (validated.country !== undefined) updateData.country = validated.country;
+  if (validated.occupation !== undefined) updateData.occupation = validated.occupation;
+  if (validated.schoolWorkplace !== undefined) updateData.school_workplace = validated.schoolWorkplace;
+  if (validated.religion !== undefined) updateData.religion = validated.religion;
   if (validated.sex !== undefined) updateData.sex = validated.sex;
+  if (validated.genderIdentity !== undefined) updateData.gender_identity = validated.genderIdentity;
+  if (validated.category !== undefined) updateData.category = validated.category;
+  if (validated.nationalId !== undefined) updateData.national_id = validated.nationalId;
+  if (validated.passportNo !== undefined) updateData.passport_no = validated.passportNo;
+  if (validated.ageYears !== undefined) updateData.age_years = validated.ageYears;
   if (validated.district !== undefined) updateData.district = validated.district;
   if (validated.region !== undefined) updateData.region = validated.region;
   if (validated.nok_name !== undefined) updateData.nok_name = validated.nok_name;
   if (validated.nok_phone !== undefined) updateData.nok_phone = validated.nok_phone;
+  if (validated.nok_relationship !== undefined) updateData.nok_relationship = validated.nok_relationship;
+  if (validated.nok_address !== undefined) updateData.nok_address = validated.nok_address;
+  if (validated.referralSource !== undefined) updateData.referral_source = validated.referralSource;
+  if (validated.referralSourceType !== undefined) updateData.referral_source_type = validated.referralSourceType;
+  if (validated.isDeceased !== undefined) updateData.is_deceased = validated.isDeceased;
+  if (validated.dateOfDeath !== undefined) updateData.date_of_death = validated.dateOfDeath;
+  if (validated.biometricEnrolled !== undefined) updateData.biometric_enrolled = validated.biometricEnrolled;
+  if (validated.biometricRef !== undefined) updateData.biometric_ref = validated.biometricRef;
+  if (validated.imageUrl !== undefined) updateData.image_url = validated.imageUrl;
 
   updateData.updated_at = new Date().toISOString();
 
@@ -311,16 +540,166 @@ const updatePatient = asyncHandler(async (req, res) => {
     user_agent: req.auditContext.userAgent,
   });
 
+  if (mutationId) {
+    await recordMutation({
+      mutationId,
+      entityType: 'patient',
+      entityId: id,
+      operation: 'update',
+      appliedBy: userId,
+    });
+  }
+
   res.status(200).json({
     success: true,
     message: 'Patient updated successfully',
+    data: toUpdateResponseData(updated),
+  });
+});
+
+/**
+ * Upload a patient profile photo
+ * POST /api/patients/:id/photo
+ */
+const uploadPatientPhoto = asyncHandler(async (req, res) => {
+  const userId = req.user?.userId;
+  const { id } = req.params;
+
+  if (!req.file) {
+    throw new ValidationError('No photo uploaded');
+  }
+
+  const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+  if (!allowedTypes.includes(req.file.mimetype)) {
+    throw new ValidationError('Unsupported image type. Allowed types: JPG, PNG, WEBP');
+  }
+
+  const extension = path.extname(req.file.originalname).toLowerCase();
+  const safeExtension = ['.jpg', '.jpeg', '.png', '.webp'].includes(extension)
+    ? extension
+    : '.jpg';
+  const filename = `${id}-${Date.now()}${safeExtension}`;
+  const storagePath = `patients/${filename}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from('uploads')
+    .upload(storagePath, req.file.buffer, {
+      contentType: req.file.mimetype,
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new DatabaseError(`Failed to upload photo: ${uploadError.message}`);
+  }
+
+  const { data: publicUrlData } = supabase.storage.from('uploads').getPublicUrl(storagePath);
+  const imageUrl = publicUrlData.publicUrl;
+
+  const { data: updated, error: updateError } = await supabase
+    .from('patients')
+    .update({
+      image_url: imageUrl,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', id)
+    .select()
+    .single();
+
+  if (updateError || !updated) {
+    throw new NotFoundError('Patient');
+  }
+
+  await supabase.from('audit_logs').insert({
+    user_id: userId,
+    action: AUDIT_ACTIONS.UPDATE,
+    table_name: 'patients',
+    record_id: id,
+    new_data: { image_url: imageUrl },
+    ip_address: req.auditContext.ip,
+    user_agent: req.auditContext.userAgent,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Patient photo uploaded successfully',
     data: {
-      patientId: updated.id,
-      hospitalNo: updated.hospital_no,
-      firstName: updated.first_name,
-      lastName: updated.last_name,
-      updatedAt: updated.updated_at,
+      patientId: id,
+      imageUrl,
     },
+  });
+});
+
+/**
+ * DELETE /api/patients/:id
+ * Delete patient
+ */
+const deletePatient = asyncHandler(async (req, res) => {
+  const userId = req.user?.userId;
+  const { id } = req.params;
+
+  const { data: patient, error: getError } = await supabase
+    .from('patients')
+    .select('*')
+    .eq('id', id)
+    .single();
+
+  if (getError || !patient) {
+    throw new NotFoundError('Patient');
+  }
+
+  // Check for dependent records that would block deletion
+  const dependentTables = [
+    'encounters',
+    'appointments',
+    'prescriptions',
+    'vitals',
+    'patient_consents',
+    'lab_orders',
+    'imaging_requests',
+    'admissions'
+  ];
+
+  const dependencies = [];
+  for (const t of dependentTables) {
+    try {
+      const { count } = await supabase.from(t).select('id', { count: 'exact' }).eq('patient_id', id);
+      if (count && count > 0) dependencies.push({ table: t, count });
+    } catch (err) {
+      // ignore counting errors per-table, continue
+    }
+  }
+
+  if (dependencies.length > 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'Cannot delete patient: related records exist',
+      details: dependencies,
+      hint: 'Remove related records (encounters, prescriptions, etc.) first or use merge/soft-delete workflows.'
+    });
+  }
+
+  const { error: deleteError } = await supabase
+    .from('patients')
+    .delete()
+    .eq('id', id);
+
+  if (deleteError) {
+    throw new DatabaseError(`Failed to delete patient: ${deleteError.message}`);
+  }
+
+  await supabase.from('audit_logs').insert({
+    user_id: userId,
+    action: AUDIT_ACTIONS.DELETE,
+    table_name: 'patients',
+    record_id: id,
+    old_data: patient,
+    ip_address: req.auditContext.ip,
+    user_agent: req.auditContext.userAgent,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Patient deleted successfully',
   });
 });
 
@@ -393,6 +772,201 @@ const getPatientConsents = asyncHandler(async (req, res) => {
 });
 
 /**
+ * Import patients (CSV / XLSX)
+ * POST /api/patients/import
+ */
+const importPatients = asyncHandler(async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, message: 'No file uploaded' });
+  }
+
+  const { patientRegistrationSchema } = require('../utils/validators');
+  const parse = require('csv-parse/sync').parse;
+  const XLSX = require('xlsx');
+
+  const buffer = req.file.buffer;
+  const filename = req.file.originalname || 'upload';
+  let rows = [];
+
+  try {
+    if (/\.xlsx?$/.test(filename.toLowerCase())) {
+      const workbook = XLSX.read(buffer, { type: 'buffer' });
+      const sheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      rows = XLSX.utils.sheet_to_json(sheet, { defval: null });
+    } else {
+      // CSV
+      const text = buffer.toString('utf8');
+      // FIX: real-world CSVs exported from Excel/Sheets often have a
+      // ragged row here and there — a trailing empty field dropped instead
+      // of represented as a trailing comma, an extra/missing comma from a
+      // manual edit, etc. With the default strict column-count check,
+      // csv-parse throws on the very first mismatched row and aborts the
+      // *entire* import — one bad line out of thousands blocks every good
+      // row too. relax_column_count lets a short row parse with its
+      // missing trailing fields left undefined (that row still goes
+      // through the normal per-row validation below and gets skipped with
+      // a reported error if a required field was in one of those missing
+      // slots) and lets a long row parse with the extra field(s) dropped,
+      // instead of failing the whole batch.
+      rows = parse(text, {
+        columns: true,
+        skip_empty_lines: true,
+        relax_column_count: true,
+        trim: true,
+        bom: true,
+      });
+    }
+  } catch (err) {
+    throw new DatabaseError(`Failed to parse uploaded file: ${err.message}`);
+  }
+
+  const results = { imported: 0, skipped: 0, errors: [] };
+
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i];
+
+    // Normalize keys to match validation schema (camelCase)
+    const payload = {
+      firstName: raw.first_name || raw.firstName || raw.firstname || raw.FirstName,
+      middleName: raw.middle_name || raw.middleName || raw.middleName || null,
+      lastName: raw.last_name || raw.lastName || raw.lastname || raw.LastName,
+      dateOfBirth: raw.dob || raw.date_of_birth || raw.dateOfBirth || raw.DOB || raw.dob,
+      sex: (raw.gender || raw.sex || '').toString().toLowerCase() || undefined,
+      phone: raw.phone || raw.mobile || raw.msisdn || undefined,
+      email: raw.email || undefined,
+      nationalId: raw.national_id || raw.nationalId || undefined,
+      passportNo: raw.passport_no || raw.passportNo || undefined,
+      address: raw.address || undefined,
+      imageUrl: raw.image_url || raw.imageUrl || undefined,
+      village: raw.village || undefined,
+      district: raw.district || undefined,
+      region: raw.region || undefined,
+      nok_name: raw.nok_name || raw.nokName || raw.next_of_kin_name || undefined,
+      nok_phone: raw.nok_phone || raw.nokPhone || undefined,
+      nok_relationship: raw.nok_relationship || raw.nokRelationship || undefined,
+      category: raw.category || undefined,
+    };
+
+    const parsed = patientRegistrationSchema.safeParse(payload);
+    if (!parsed.success) {
+      results.skipped++;
+      // FIX (Zod v4): this project's zod dep is v4 (see z.string('msg')
+      // single-arg syntax in validators.js), which removed the v3
+      // `.errors` alias on ZodError — only `.issues` exists now. Reading
+      // `.errors` here was undefined.map(), crashing the whole CSV/XLSX
+      // import on the first invalid row instead of recording it and
+      // moving on.
+      results.errors.push({ row: i + 1, error: parsed.error.issues.map((e) => e.message).join('; ') });
+      continue;
+    }
+
+    // Upsert logic: avoid duplicates by national_id or phone or passport_no
+    const where = {};
+    if (parsed.data.nationalId) where.national_id = parsed.data.nationalId;
+    else if (parsed.data.passportNo) where.passport_no = parsed.data.passportNo;
+    else if (parsed.data.phone) where.phone = parsed.data.phone;
+
+    try {
+      if (Object.keys(where).length > 0) {
+        const { data: existing } = await supabase.from('patients').select('*').match(where).limit(1).single();
+        if (existing) {
+          results.skipped++;
+          continue;
+        }
+      }
+
+      const insertData = {
+        first_name: parsed.data.firstName,
+        middle_name: parsed.data.middleName,
+        last_name: parsed.data.lastName,
+        date_of_birth: parsed.data.dateOfBirth,
+        sex: parsed.data.sex,
+        phone: parsed.data.phone,
+        email: parsed.data.email,
+        national_id: parsed.data.nationalId,
+        passport_no: parsed.data.passportNo,
+        address: parsed.data.address,
+        image_url: parsed.data.imageUrl,
+        village: parsed.data.village,
+        district: parsed.data.district,
+        region: parsed.data.region,
+        nok_name: parsed.data.nok_name,
+        nok_phone: parsed.data.nok_phone,
+        nok_relationship: parsed.data.nok_relationship,
+        category: parsed.data.category,
+        created_at: new Date().toISOString(),
+      };
+
+      const { data: inserted, error: insertError } = await supabase.from('patients').insert(insertData).select().single();
+      if (insertError) {
+        results.skipped++;
+        results.errors.push({ row: i + 1, error: insertError.message });
+        continue;
+      }
+
+      results.imported++;
+    } catch (err) {
+      results.skipped++;
+      results.errors.push({ row: i + 1, error: err.message });
+    }
+  }
+
+  res.status(200).json({ success: true, data: results });
+});
+
+
+/**
+ * Export patients to CSV
+ * GET /api/patients/export
+ */
+const exportPatients = asyncHandler(async (req, res) => {
+  const { data: patients, error, count } = await supabase
+    .from('patients')
+    .select('*', { count: 'exact' })
+    .order('created_at', { ascending: false })
+    .limit(10000);
+
+  if (error) throw new DatabaseError(`Failed to fetch patients: ${error.message}`);
+
+  // Build CSV header and rows
+  const header = [
+      'patientId', 'hospitalNo', 'firstName', 'middleName', 'lastName', 'nationalId', 'passportNo', 'dateOfBirth', 'sex', 'genderIdentity', 'phone', 'email', 'address', 'imageUrl', 'village', 'district', 'region', 'category', 'nok_name', 'nok_phone', 'nok_relationship', 'createdAt', 'updatedAt'
+  ];
+
+  const rows = patients.map((p) => [
+    p.id,
+    p.hospital_no,
+    p.first_name,
+    p.middle_name || '',
+    p.last_name,
+    p.national_id || '',
+    p.passport_no || '',
+    p.date_of_birth || '',
+    p.sex || '',
+    p.gender_identity || '',
+    p.phone || '',
+    p.email || '',
+    p.address || '',
+    p.image_url || '',
+    p.district || '',
+    p.region || '',
+    p.category || '',
+    p.nok_name || '',
+    p.nok_phone || '',
+    p.nok_relationship || '',
+    p.created_at || '',
+    p.updated_at || '',
+  ]);
+
+  const csvLines = [header.join(','), ...rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))].join('\n');
+
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', 'attachment; filename="patients_export.csv"');
+  res.status(200).send(csvLines);
+});
+
+/**
  * Merge duplicate patients
  * POST /api/patients/merge
  */
@@ -411,20 +985,58 @@ const mergePatients = asyncHandler(async (req, res) => {
   ]);
 
   if (!sourcePatient || !targetPatient) {
-    throw new NotFoundError('One or both patients not found');
+    throw new NotFoundError('One or both patients');
   }
 
-  // Reassign encounters to target patient
-  await supabase
-    .from('encounters')
-    .update({ patient_id: targetPatientId })
-    .eq('patient_id', sourcePatientId);
+  const relatedTables = [
+    'appointments',
+    'queue_entries',
+    'encounters',
+    'vitals',
+    'patient_histories',
+    'allergies',
+    'current_medications',
+    'clinical_notes',
+    'diagnoses',
+    'orders',
+    'lab_orders',
+    'lab_results',
+    'imaging_requests',
+    'prescriptions',
+    'dispense_records',
+    'medication_administration_records',
+    'admissions',
+    'ward_transfers',
+    'fluid_balance',
+    'nursing_assessments',
+    'care_plans',
+    'wound_care_records',
+    'emergency_registrations',
+    'resuscitation_records',
+    'patient_consents',
+  ];
 
-  // Reassign vitals
-  await supabase
-    .from('vitals')
-    .update({ patient_id: targetPatientId })
-    .eq('patient_id', sourcePatientId);
+  const updateResults = await Promise.all(
+    relatedTables.map((table) =>
+      supabase
+        .from(table)
+        .update({ patient_id: targetPatientId })
+        .eq('patient_id', sourcePatientId)
+    )
+  );
+
+  const updateError = updateResults.find((result) => result.error);
+  if (updateError) {
+    throw new DatabaseError(`Failed to merge patient records: ${updateError.error.message}`);
+  }
+
+  if (sourcePatient.is_merged) {
+    throw new ValidationError('Source patient record has already been merged');
+  }
+
+  if (targetPatient.is_merged) {
+    throw new ValidationError('Target patient record has already been merged');
+  }
 
   // Mark source as merged
   await supabase
@@ -537,7 +1149,9 @@ const updateConsent = asyncHandler(async (req, res) => {
     .select()
     .single();
 
-  if (error) throw new NotFoundError('Consent not found');
+  if (error || !consent) {
+    throw new NotFoundError('Consent');
+  }
 
   // Audit log
   await supabase.from('audit_logs').insert([{
@@ -580,15 +1194,185 @@ const getPatientAllergies = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * Record a new patient allergy
+ * POST /api/patients/:id/allergies
+ *
+ * FIX: previously there was only a GET for allergies — no way to record
+ * one through the API at all, which meant the allergy alert banner had
+ * no path to get real data beyond whatever was seeded directly in the
+ * database. Mirrors recordConsent's validated-body + audit-log pattern.
+ */
+const recordAllergy = asyncHandler(async (req, res) => {
+  const userId = req.user?.userId;
+  const { id: patientId } = req.params;
+  const { allergen, allergenType, reaction, severity } = req.validated;
+
+  if (!allergen) {
+    throw new ValidationError('allergen is required');
+  }
+
+  const validTypes = ['drug', 'food', 'environmental', 'other'];
+  if (allergenType && !validTypes.includes(allergenType)) {
+    throw new ValidationError(`Invalid allergenType. Valid options: ${validTypes.join(', ')}`);
+  }
+
+  const validSeverities = ['mild', 'moderate', 'severe', 'life_threatening'];
+  if (severity && !validSeverities.includes(severity)) {
+    throw new ValidationError(`Invalid severity. Valid options: ${validSeverities.join(', ')}`);
+  }
+
+  const { data: allergy, error } = await supabase
+    .from('allergies')
+    .insert([{
+      patient_id: patientId,
+      allergen,
+      allergen_type: allergenType || 'other',
+      reaction: reaction || null,
+      severity: severity || null,
+      status: 'active',
+      reported_by: userId,
+      reported_at: new Date().toISOString(),
+    }])
+    .select('id, allergen, allergen_type, reaction, severity, status, reported_at, profiles(full_name)')
+    .single();
+
+  if (error) throw new DatabaseError(error.message);
+
+  // Audit log
+  await supabase.from('audit_logs').insert([{
+    user_id: userId,
+    action: 'RECORD_ALLERGY',
+    table_name: 'allergies',
+    record_id: allergy.id,
+    new_data: allergy,
+    ip_address: req.auditContext.ip,
+    user_agent: req.auditContext.userAgent,
+  }]);
+
+  res.status(201).json({
+    success: true,
+    message: 'Allergy recorded successfully',
+    data: allergy,
+  });
+});
+
+/**
+ * Deactivate (soft-delete) a patient allergy record
+ * DELETE /api/patients/:id/allergies/:allergyId
+ *
+ * Never hard-deletes — allergy history matters clinically even after
+ * it's marked inactive (e.g. entered in error, or resolved).
+ */
+const removeAllergy = asyncHandler(async (req, res) => {
+  const userId = req.user?.userId;
+  const { id: patientId, allergyId } = req.params;
+
+  const { data: allergy, error } = await supabase
+    .from('allergies')
+    .update({ status: 'inactive' })
+    .eq('id', allergyId)
+    .eq('patient_id', patientId)
+    .select()
+    .single();
+
+  if (error) throw new DatabaseError(error.message);
+  if (!allergy) throw new NotFoundError('Allergy');
+
+  await supabase.from('audit_logs').insert([{
+    user_id: userId,
+    action: 'DEACTIVATE_ALLERGY',
+    table_name: 'allergies',
+    record_id: allergy.id,
+    new_data: allergy,
+    ip_address: req.auditContext.ip,
+    user_agent: req.auditContext.userAgent,
+  }]);
+
+  res.status(200).json({
+    success: true,
+    message: 'Allergy deactivated successfully',
+    data: allergy,
+  });
+});
+
+/**
+ * Delta pull for the offline sync engine.
+ * GET /api/patients/changes?since=<ISO timestamp>&cursor=<uuid>&limit=<n>
+ *
+ * Returns patients with updated_at > since, ordered by (updated_at, id) so
+ * the cursor is stable even if two rows share the same updated_at down to
+ * the millisecond. Client stores the `nextCursor`/`nextSince` from the
+ * response and re-requests with those until `hasMore` is false — this is
+ * how a ward's full patient set gets pulled without a single giant payload
+ * (see "Large ward pull" in the test matrix).
+ *
+ * Deliberately does NOT filter by is_merged=false the way searchPatients
+ * does — a patient that just got merged away is itself a change the local
+ * store needs to know about, not something to silently skip.
+ */
+const getPatientChanges = asyncHandler(async (req, res) => {
+  const { since, cursor, limit } = req.validated;
+
+  let query = supabase
+    .from('patients')
+    .select('*')
+    .order('updated_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(limit);
+
+  if (since) {
+    query = query.gte('updated_at', since);
+  }
+  if (cursor) {
+    // Keyset pagination: skip rows already returned in a previous page
+    // that share the same updated_at as the cursor row.
+    query = query.gt('id', cursor);
+  }
+
+  const { data: patients, error } = await query;
+
+  if (error) {
+    throw new DatabaseError(`Failed to fetch patient changes: ${error.message}`);
+  }
+
+  const hasMore = patients.length === limit;
+  const last = patients[patients.length - 1];
+
+  res.status(200).json({
+    success: true,
+    data: patients.map((patient) => ({
+      ...toUpdateResponseData(patient),
+      isMerged: patient.is_merged,
+      isDeceased: patient.is_deceased,
+    })),
+    pagination: {
+      hasMore,
+      nextCursor: hasMore ? last?.id ?? null : null,
+      // Client should persist this as its new `since` once it has
+      // processed every page in this pull, not after each individual page
+      // (mid-pull, `nextCursor` is what drives paging, not `since`).
+      lastUpdatedAt: last?.updated_at ?? since ?? null,
+    },
+  });
+});
+
 module.exports = {
   registerPatient,
   searchPatients,
   getPatient,
   updatePatient,
+  deletePatient,
   getPatientEncounters,
   getPatientConsents,
   mergePatients,
   recordConsent,
   updateConsent,
   getPatientAllergies,
+  recordAllergy,
+  removeAllergy,
+  uploadPatientPhoto,
+  importPatients,
+  exportPatients,
+  getPatientChanges,
 };

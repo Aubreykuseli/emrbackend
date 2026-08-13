@@ -357,7 +357,13 @@ class _ClinicalNoteDetailScreenState extends ConsumerState<ClinicalNoteDetailScr
   }
 
   Widget _buildCommentsCard(ClinicalNoteModel note) {
-    final comments = note.comments as List;
+    // FIX: `as List` erased the List<ClinicalNoteCommentModel> generic to
+    // List<dynamic>, so `c` in the .map() below became dynamic. Extension
+    // methods (toFormattedString) resolve statically, not via dynamic
+    // dispatch, so calling it through a dynamic reference threw
+    // NoSuchMethodError even though the runtime object really was a
+    // DateTime. comments is already typed — no cast needed.
+    final comments = note.comments;
     return Container(
       decoration: BoxDecoration(color: AppTheme.surface, border: Border.all(color: AppTheme.border)),
       padding: const EdgeInsets.all(16),

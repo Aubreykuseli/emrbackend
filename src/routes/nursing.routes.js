@@ -6,6 +6,7 @@ const {
   carePlanSchema,
   woundCareSchema,
   marSchema,
+  nursingListSchema,
   validate,
 } = require('../utils/validators');
 const nursingController = require('../controllers/nursing.controller');
@@ -15,7 +16,36 @@ const router = express.Router();
 /**
  * Nursing Documentation & Care Management Routes
  * M07: Nursing module - assessments, care plans, wound care, MAR
+ *
+ * FIX (nursing screen build-out): every route here had super_admin but
+ * was missing system_admin, unlike every other module in this codebase
+ * (patients, admissions, lab, prescriptions, etc., which all include
+ * both). Added system_admin throughout for consistency.
  */
+
+/**
+ * GET /api/nursing/all
+ * ADDED so the Nursing screen shows every patient's nursing records —
+ * across all four record types — in one unified table by default,
+ * instead of requiring a patient to be selected first. Same read-role
+ * set as the per-patient GET routes below.
+ */
+router.get(
+  '/all',
+  authenticate,
+  authorize(
+    USER_ROLES.NURSE,
+    USER_ROLES.ICU_NURSE,
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.PHARMACIST,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
+  validate(nursingListSchema),
+  nursingController.listAllNursingRecords
+);
 
 /**
  * POST /api/nursing/assessments
@@ -30,7 +60,8 @@ router.post(
     USER_ROLES.ICU_NURSE,
     USER_ROLES.CLINICIAN,
     USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
   ),
   validate(nursingAssessmentSchema),
   nursingController.createNursingAssessment
@@ -44,6 +75,16 @@ router.post(
 router.get(
   '/assessments/:patientId',
   authenticate,
+  authorize(
+    USER_ROLES.NURSE,
+    USER_ROLES.ICU_NURSE,
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.PHARMACIST,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
   nursingController.getNursingAssessments
 );
 
@@ -60,7 +101,8 @@ router.post(
     USER_ROLES.ICU_NURSE,
     USER_ROLES.CLINICIAN,
     USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
   ),
   validate(carePlanSchema),
   nursingController.createCarePlan
@@ -73,6 +115,16 @@ router.post(
 router.get(
   '/care-plans/:patientId',
   authenticate,
+  authorize(
+    USER_ROLES.NURSE,
+    USER_ROLES.ICU_NURSE,
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.PHARMACIST,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
   nursingController.getCarePlan
 );
 
@@ -88,7 +140,8 @@ router.put(
     USER_ROLES.NURSE,
     USER_ROLES.ICU_NURSE,
     USER_ROLES.CLINICIAN,
-    USER_ROLES.SUPER_ADMIN
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
   ),
   validate(carePlanSchema.partial()),
   nursingController.updateCarePlan
@@ -106,7 +159,8 @@ router.post(
     USER_ROLES.NURSE,
     USER_ROLES.CLINICIAN,
     USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
   ),
   validate(woundCareSchema),
   nursingController.recordWoundCare
@@ -119,6 +173,16 @@ router.post(
 router.get(
   '/wound-care/:patientId',
   authenticate,
+  authorize(
+    USER_ROLES.NURSE,
+    USER_ROLES.ICU_NURSE,
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.PHARMACIST,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
   nursingController.getWoundCareHistory
 );
 
@@ -134,7 +198,8 @@ router.post(
   authorize(
     USER_ROLES.NURSE,
     USER_ROLES.PHARMACIST,
-    USER_ROLES.SUPER_ADMIN
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
   ),
   validate(marSchema),
   nursingController.recordMedicationAdministration
@@ -148,6 +213,16 @@ router.post(
 router.get(
   '/mar/:patientId',
   authenticate,
+  authorize(
+    USER_ROLES.NURSE,
+    USER_ROLES.ICU_NURSE,
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.PHARMACIST,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
   nursingController.getMedicationAdministrationRecords
 );
 
@@ -163,7 +238,8 @@ router.post(
     USER_ROLES.CLINICAL_OFFICER,
     USER_ROLES.CLINICIAN,
     USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
   ),
   nursingController.verifyMedicationAdministration
 );

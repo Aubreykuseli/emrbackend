@@ -3,6 +3,9 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { USER_ROLES } = require('../utils/constants');
 const {
   dialysisPatientRegistrationSchema,
+  dialysisPatientUpdateSchema,
+  dialysisPatientSearchSchema,
+  dialysisPatientStatusSchema,
   dialysisSessionSchema,
   dialysisPrescriptionSchema,
   validate,
@@ -16,22 +19,59 @@ const router = express.Router();
  * M12: Dialysis module
  */
 
+// Read access for the dialysis patient list/detail — same role set as
+// dialysis.routes.js already used for GET /patients/:id and
+// GET /ckd-dashboard/:patientId (and matches
+// RolePermissions.canAccessDialysisModule on the Flutter side).
+const DIALYSIS_READ_ROLES = [
+  USER_ROLES.CLINICIAN,
+  USER_ROLES.SPECIALIST,
+  USER_ROLES.CLINICAL_OFFICER,
+  USER_ROLES.NURSE,
+  USER_ROLES.MEDICAL_DIRECTOR,
+  USER_ROLES.SUPER_ADMIN,
+  USER_ROLES.SYSTEM_ADMIN,
+];
+
+// Write access for registering/editing a dialysis-program patient — same
+// role set dialysis.routes.js already used for POST /patients (matches
+// RolePermissions.canManageDialysisPatients on the Flutter side).
+const DIALYSIS_MANAGE_ROLES = [
+  USER_ROLES.CLINICIAN,
+  USER_ROLES.SPECIALIST,
+  USER_ROLES.MEDICAL_DIRECTOR,
+  USER_ROLES.SUPER_ADMIN,
+  USER_ROLES.SYSTEM_ADMIN,
+];
+
+/**
+ * GET /api/dialysis/patients
+ * List/search dialysis-program patients (pagination, filters, sort).
+ * Query params: search, page, limit, orderBy, orderDir, ckdStage, accessType, isActive
+ *
+ * ADDED: backs the new Dialysis screen's main list — must be registered
+ * before GET '/patients/:id' or Express would try to match "patients" (with
+ * no id segment) against the wrong route; registering the plain '/patients'
+ * GET here is fine since it's a distinct path from '/patients/:id'.
+ */
+router.get(
+  '/patients',
+  authenticate,
+  authorize(...DIALYSIS_READ_ROLES),
+  validate(dialysisPatientSearchSchema),
+  dialysisController.getDialysisPatients
+);
+
 /**
  * POST /api/dialysis/patients
  * Register patient for dialysis
- * Body: { patient_id, ckd_stage, comorbidities, vascular_access_type }
- * Roles: nephrologist, clinician, medical_director
+ * Body: { patientId, ckdStage, dialysisStartDate, accessType, accessSite, targetWeightKg, dialysisFrequency }
+ * Roles: clinician, specialist, medical_director, admins
  */
 router.post(
   '/patients',
   authenticate,
-  authorize(
-    USER_ROLES.CLINICIAN,
-    USER_ROLES.SPECIALIST,
-    USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN,
-    USER_ROLES.SYSTEM_ADMIN
-  ),
+  authorize(...DIALYSIS_MANAGE_ROLES),
   validate(dialysisPatientRegistrationSchema),
   dialysisController.registerDialysisPatient
 );
@@ -43,23 +83,35 @@ router.post(
 router.get(
   '/patients/:id',
   authenticate,
+  authorize(...DIALYSIS_READ_ROLES),
   dialysisController.getDialysisPatient
 );
 
 /**
+ * PUT /api/dialysis/patients/:id
+ * Update a dialysis patient's clinical/program details.
+ * Body: { ckdStage, dialysisStartDate, accessType, accessSite, targetWeightKg, dialysisFrequency }
+ *
+ * ADDED: backs the Dialysis screen's Edit action.
+ */
+router.put(
+  '/patients/:id',
+  authenticate,
+  authorize(...DIALYSIS_MANAGE_ROLES),
+  validate(dialysisPatientUpdateSchema),
+  dialysisController.updateDialysisPatient
+);
+
+/**
  * PUT /api/dialysis/patients/:id/status
- * Update dialysis patient status
- * Body: { status }
+ * Activate/deactivate a dialysis-program patient.
+ * Body: { isActive }
  */
 router.put(
   '/patients/:id/status',
   authenticate,
-  authorize(
-    USER_ROLES.CLINICIAN,
-    USER_ROLES.SPECIALIST,
-    USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN
-  ),
+  authorize(...DIALYSIS_MANAGE_ROLES),
+  validate(dialysisPatientStatusSchema),
   dialysisController.updateDialysisPatientStatus
 );
 
@@ -90,6 +142,15 @@ router.post(
 router.get(
   '/sessions/:patientId',
   authenticate,
+  authorize(
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.SPECIALIST,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.NURSE,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
   dialysisController.getDialysisSessions
 );
 
@@ -119,6 +180,15 @@ router.post(
 router.get(
   '/ckd-dashboard/:patientId',
   authenticate,
+  authorize(
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.SPECIALIST,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.NURSE,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
   dialysisController.getCKDDashboard
 );
 

@@ -142,7 +142,13 @@ class _VitalsFormState extends ConsumerState<VitalsForm> {
     }
   }
 
-  Widget _numberField(TextEditingController controller, String label, {bool decimal = true}) {
+  Widget _numberField(
+    TextEditingController controller,
+    String label, {
+    bool decimal = true,
+    num? min,
+    num? max,
+  }) {
     return TextFormField(
       controller: controller,
       keyboardType: TextInputType.numberWithOptions(decimal: decimal),
@@ -150,6 +156,18 @@ class _VitalsFormState extends ConsumerState<VitalsForm> {
         labelText: label,
         border: const OutlineInputBorder(borderRadius: BorderRadius.zero),
       ),
+      validator: (v) {
+        if (v == null || v.trim().isEmpty) return null;
+        final parsed = decimal ? double.tryParse(v.trim()) : int.tryParse(v.trim());
+        if (parsed == null) return AppStrings.t(ref, 'invalidNumber');
+        if (min != null && max != null && (parsed < min || parsed > max)) {
+          return AppStrings
+              .t(ref, 'valueMustBeBetweenTemplate')
+              .replaceAll('{min}', '$min')
+              .replaceAll('{max}', '$max');
+        }
+        return null;
+      },
     );
   }
 
@@ -230,41 +248,41 @@ class _VitalsFormState extends ConsumerState<VitalsForm> {
                       const SizedBox(height: 14),
                       Row(
                         children: [
-                          Expanded(child: _numberField(_bpSystolicController, AppStrings.t(ref, 'systolicBPLabel'), decimal: false)),
+                          Expanded(child: _numberField(_bpSystolicController, AppStrings.t(ref, 'systolicBPLabel'), decimal: false, min: 40, max: 250)),
                           const SizedBox(width: 10),
-                          Expanded(child: _numberField(_bpDiastolicController, AppStrings.t(ref, 'diastolicBPLabel'), decimal: false)),
+                          Expanded(child: _numberField(_bpDiastolicController, AppStrings.t(ref, 'diastolicBPLabel'), decimal: false, min: 30, max: 150)),
                         ],
                       ),
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          Expanded(child: _numberField(_pulseController, AppStrings.t(ref, 'heartRateLabel'), decimal: false)),
+                          Expanded(child: _numberField(_pulseController, AppStrings.t(ref, 'heartRateLabel'), decimal: false, min: 30, max: 200)),
                           const SizedBox(width: 10),
-                          Expanded(child: _numberField(_respiratoryController, AppStrings.t(ref, 'respiratoryRateLabel'), decimal: false)),
+                          Expanded(child: _numberField(_respiratoryController, AppStrings.t(ref, 'respiratoryRateLabel'), decimal: false, min: 8, max: 60)),
                         ],
                       ),
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          Expanded(child: _numberField(_temperatureController, AppStrings.t(ref, 'temperatureLabel'))),
+                          Expanded(child: _numberField(_temperatureController, AppStrings.t(ref, 'temperatureLabel'), min: 32, max: 42)),
                           const SizedBox(width: 10),
-                          Expanded(child: _numberField(_spo2Controller, AppStrings.t(ref, 'spo2Label'))),
+                          Expanded(child: _numberField(_spo2Controller, AppStrings.t(ref, 'spo2Label'), min: 50, max: 100)),
                         ],
                       ),
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          Expanded(child: _numberField(_weightController, AppStrings.t(ref, 'weightLabel'))),
+                          Expanded(child: _numberField(_weightController, AppStrings.t(ref, 'weightLabel'), min: 0.5, max: 300)),
                           const SizedBox(width: 10),
-                          Expanded(child: _numberField(_heightController, AppStrings.t(ref, 'heightLabel'))),
+                          Expanded(child: _numberField(_heightController, AppStrings.t(ref, 'heightLabel'), min: 30, max: 250)),
                         ],
                       ),
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          Expanded(child: _numberField(_painScoreController, AppStrings.t(ref, 'painScoreLabel'), decimal: false)),
+                          Expanded(child: _numberField(_painScoreController, AppStrings.t(ref, 'painScoreLabel'), decimal: false, min: 0, max: 10)),
                           const SizedBox(width: 10),
-                          Expanded(child: _numberField(_bloodGlucoseController, AppStrings.t(ref, 'bloodGlucoseLabel'))),
+                          Expanded(child: _numberField(_bloodGlucoseController, AppStrings.t(ref, 'bloodGlucoseLabel'), min: 1, max: 50)),
                         ],
                       ),
                       const SizedBox(height: 10),

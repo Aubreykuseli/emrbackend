@@ -177,7 +177,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         controller: _scrollController,
         padding: const EdgeInsets.only(bottom: 24),
         itemCount: state.items.length + (state.isLoadingMore ? 1 : 0),
-        separatorBuilder: (_, __) => const Divider(height: 1, thickness: 1),
+        separatorBuilder: (_, __) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           if (index >= state.items.length) {
             return const Padding(
@@ -293,31 +293,35 @@ class _NotificationTile extends StatelessWidget {
         child: const Icon(Icons.delete_outline_rounded, color: AppTheme.error),
       ),
       onDismissed: (_) => onDelete(),
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          color: notification.isRead ? Colors.transparent : AppTheme.primaryMuted.withOpacity(0.35),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                margin: const EdgeInsets.only(top: 6, right: 10),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: notification.isRead ? Colors.transparent : AppTheme.primary,
+      child: Card(
+        color: AppTheme.white,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(0)),
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            color: notification.isRead ? Colors.transparent : AppTheme.primaryMuted.withOpacity(0.35),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.only(top: 6, right: 10),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: notification.isRead ? Colors.transparent : AppTheme.primary,
+                  ),
                 ),
-              ),
-              Icon(_severityIcon, size: 18, color: _severityColor),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      notification.title,
+                Icon(_severityIcon, size: 18, color: _severityColor),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        notification.title,
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: notification.isRead ? FontWeight.w600 : FontWeight.w700,
@@ -342,6 +346,7 @@ class _NotificationTile extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }

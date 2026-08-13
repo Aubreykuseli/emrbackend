@@ -710,14 +710,37 @@ class EncounterSyncAdapter implements EntitySyncAdapter {
     if (serverId != mutation.entityId) {
       final local = await _db.getEncounterById(mutation.entityId);
       if (local != null) {
+        // BUG FIX: same issue as VitalsSyncAdapter — re-inserting under
+        // the new server id with only id/patientId/version/hasPendingChanges
+        // set blanked out every other column (status, chiefComplaint,
+        // createdAt, etc.) at reconcile time. Carry over all of the
+        // locally-known fields onto the new id instead of discarding them.
         await _db.transaction(() async {
           await (_db.delete(_db.localEncounters)..where((t) => t.id.equals(mutation.entityId))).go();
           await _db.into(_db.localEncounters).insert(
                 LocalEncountersCompanion.insert(
                   id: serverId,
+                  localOnlyId: Value(local.localOnlyId),
                   patientId: local.patientId,
+                  encounterType: Value(local.encounterType),
+                  departmentId: Value(local.departmentId),
+                  primaryClinicianId: Value(local.primaryClinicianId),
+                  chiefComplaint: Value(local.chiefComplaint),
+                  referralReason: Value(local.referralReason),
+                  referredToDept: Value(local.referredToDept),
+                  referredFromFacility: Value(local.referredFromFacility),
+                  status: Value(local.status),
+                  outcome: Value(local.outcome),
+                  endTime: Value(local.endTime),
+                  createdAt: Value(local.createdAt),
+                  updatedAt: Value(local.updatedAt),
                   version: Value(result['version'] as int? ?? 1),
                   hasPendingChanges: const Value(false),
+                  patientFirstName: Value(local.patientFirstName),
+                  patientLastName: Value(local.patientLastName),
+                  patientHospitalNo: Value(local.patientHospitalNo),
+                  departmentName: Value(local.departmentName),
+                  clinicianFullName: Value(local.clinicianFullName),
                 ),
                 mode: InsertMode.insertOrReplace,
               );
@@ -831,14 +854,53 @@ class VitalsSyncAdapter implements EntitySyncAdapter {
     if (serverId != mutation.entityId) {
       final local = await _db.getVitalById(mutation.entityId);
       if (local != null) {
+        // BUG FIX: this used to re-insert the row under the new
+        // server id with only id/patientId/version/hasPendingChanges
+        // set — every other column (temperature, BP, recordedAt,
+        // notes, etc.) fell back to its default/null. That silently
+        // wiped every vital's data at reconcile time; if the pull
+        // that immediately follows in the same sync cycle didn't
+        // happen to re-fetch this exact record (offline right then,
+        // a dropped connection, a `since` cursor edge case), the
+        // blanked row — with recordedAt now null — sorted to the
+        // very bottom of the recorded_at-desc list (see the ?? epoch
+        // fallback in vitals_repository_impl's comparator) and
+        // effectively vanished from the visible page. Carry over all
+        // of the locally-known fields onto the new id instead of
+        // discarding them.
         await _db.transaction(() async {
           await (_db.delete(_db.localVitals)..where((t) => t.id.equals(mutation.entityId))).go();
           await _db.into(_db.localVitals).insert(
                 LocalVitalsCompanion.insert(
                   id: serverId,
+                  localOnlyId: Value(local.localOnlyId),
                   patientId: local.patientId,
+                  encounterId: Value(local.encounterId),
+                  temperature: Value(local.temperature),
+                  bpSystolic: Value(local.bpSystolic),
+                  bpDiastolic: Value(local.bpDiastolic),
+                  pulseRate: Value(local.pulseRate),
+                  respiratoryRate: Value(local.respiratoryRate),
+                  oxygenSaturation: Value(local.oxygenSaturation),
+                  weight: Value(local.weight),
+                  height: Value(local.height),
+                  bmi: Value(local.bmi),
+                  painScore: Value(local.painScore),
+                  bloodGlucose: Value(local.bloodGlucose),
+                  gcsEye: Value(local.gcsEye),
+                  gcsVerbal: Value(local.gcsVerbal),
+                  gcsMotor: Value(local.gcsMotor),
+                  earlyWarningScore: Value(local.earlyWarningScore),
+                  position: Value(local.position),
+                  notes: Value(local.notes),
+                  recordedAt: Value(local.recordedAt),
+                  updatedAt: Value(local.updatedAt),
                   version: Value(result['version'] as int? ?? 1),
                   hasPendingChanges: const Value(false),
+                  patientFirstName: Value(local.patientFirstName),
+                  patientLastName: Value(local.patientLastName),
+                  patientHospitalNo: Value(local.patientHospitalNo),
+                  recordedByName: Value(local.recordedByName),
                 ),
                 mode: InsertMode.insertOrReplace,
               );

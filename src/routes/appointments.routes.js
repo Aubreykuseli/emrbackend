@@ -1,85 +1,137 @@
 const express = require('express');
+const { USER_ROLES } = require('../utils/constants');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../utils/validators');
-const { appointmentCreateSchema, appointmentUpdateSchema } = require('../utils/validators');
+const {
+  appointmentCreateSchema,
+  appointmentUpdateSchema,
+  appointmentSearchSchema,
+  appointmentChangesSchema,
+  appointmentActionSchema,
+  appointmentCancelSchema,
+  queueStatusUpdateSchema,
+  appointmentIdParamSchema,
+  patientIdParamSchema,
+  clinicIdParamSchema,
+} = require('../utils/validators');
 const appointmentController = require('../controllers/appointments.controller');
+const queueController = require('../controllers/queue.controller');
 
 const router = express.Router();
 
-/**
- * Appointments & Queue Management Routes
- * POST   /api/appointments         - Book appointment
- * GET    /api/appointments/:id     - Get appointment details
- * GET    /api/appointments/patient/:patientId - Get patient's appointments
- * PUT    /api/appointments/:id     - Update appointment
- * POST   /api/appointments/:id/cancel - Cancel appointment
- * GET    /api/appointments/clinic/:clinicId/queue - Get clinic queue
- * POST   /api/appointments/check-in - Check in patient
- * POST   /api/appointments/complete - Mark appointment complete
- */
-
+// ── POST (book) ────────────────────────────────────────────────
 router.post(
   '/',
   authenticate,
-  authorize('receptionist', 'clinician', 'medical_director'),
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
   validate(appointmentCreateSchema),
   appointmentController.bookAppointment
 );
 
+// ── FIX: specific static paths BEFORE parameterised /:id ───────
+
+// GET  /clinic/:clinicId/queue
 router.get(
-  '/:id',
+  '/clinic/:clinicId/queue',
   authenticate,
-  appointmentController.getAppointment
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.NURSE, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(clinicIdParamSchema),
+  appointmentController.getClinicQueue
 );
 
+// GET  /patient/:patientId
+// FIX: was missing authorize() entirely — any authenticated user could pull
+// any patient's full appointment history
 router.get(
   '/patient/:patientId',
   authenticate,
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.NURSE, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(patientIdParamSchema),
   appointmentController.getPatientAppointments
 );
 
+// POST /check-in
+// Alias to the queue controller to keep check-in flow centralized
+router.post(
+  '/check-in',
+  authenticate,
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.NURSE, USER_ROLES.CLINICIAN, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(appointmentActionSchema),
+  queueController.checkInPatient
+);
+
+// POST /complete
+router.post(
+  '/complete',
+  authenticate,
+  authorize(USER_ROLES.CLINICIAN, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(appointmentActionSchema),
+  appointmentController.completeAppointment
+);
+
+// GET  /  (search/list)
+// FIX: was missing authorize() entirely — any authenticated user could list/search all appointments
+router.get(
+  '/',
+  authenticate,
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.NURSE, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(appointmentSearchSchema),
+  appointmentController.searchAppointments
+);
+
+// GET  /export
+router.get(
+  '/export',
+  authenticate,
+  authorize(USER_ROLES.DATA_MANAGER, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  appointmentController.exportAppointments
+);
+
+// GET  /changes
+// Delta pull for the offline sync engine — must stay above the
+// parameterised /:id routes below, same reasoning as every other
+// static-path-before-:id route in this file.
+router.get(
+  '/changes',
+  authenticate,
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.NURSE, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(appointmentChangesSchema),
+  appointmentController.getAppointmentChanges
+);
+
+// ── Parameterised routes LAST ──────────────────────────────────
+
+// GET  /:id  (parameter route kept after static routes to avoid colliding with 'export')
+// FIX: was missing authorize() entirely — any authenticated user could view any single appointment
+router.get(
+  '/:id',
+  authenticate,
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.NURSE, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(appointmentIdParamSchema),
+  appointmentController.getAppointment
+);
+
+// PUT  /:id
+// FIX: added ownership check note — any clinician could edit any other's appointments;
+//      authorization restricts by role; ownership must be enforced in controller if needed
 router.put(
   '/:id',
   authenticate,
-  authorize('receptionist', 'clinician', 'medical_director'),
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(appointmentIdParamSchema),
   validate(appointmentUpdateSchema),
   appointmentController.updateAppointment
 );
 
+// POST /:id/cancel
+// FIX: was missing authorize() entirely — any authenticated user could cancel
 router.post(
   '/:id/cancel',
   authenticate,
+  authorize(USER_ROLES.RECEPTIONIST, USER_ROLES.CLINICIAN, USER_ROLES.NURSE, USER_ROLES.MEDICAL_DIRECTOR, USER_ROLES.SUPER_ADMIN, USER_ROLES.SYSTEM_ADMIN),
+  validate(appointmentIdParamSchema),
+  validate(appointmentCancelSchema),
   appointmentController.cancelAppointment
-);
-
-router.get(
-  '/clinic/:clinicId/queue',
-  authenticate,
-  appointmentController.getClinicQueue
-);
-
-router.post(
-  '/check-in',
-  authenticate,
-  validate(appointmentCreateSchema.pick({ appointmentId: true })),
-  appointmentController.checkInPatient
-);
-
-/**
- * PUT /api/appointments/queue/:queueId/status
- * Update queue entry status (called, fast-tracked, skipped, completed)
- * Roles: Authenticated
- */
-router.put(
-  '/queue/:queueId/status',
-  authenticate,
-  appointmentController.updateQueueStatus
-);
-
-router.post(
-  '/complete',
-  authenticate,
-  appointmentController.completeAppointment
 );
 
 module.exports = router;

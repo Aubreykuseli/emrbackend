@@ -1,14 +1,23 @@
 const express = require('express');
+const multer = require('multer');
 const { validate } = require('../utils/validators');
 const {
   loginSchema,
-  registerSchema,
   refreshTokenSchema,
   changePasswordSchema,
+  profileUpdateSchema,
+  mfaVerifySchema,
+  mfaValidateSchema,
+  mfaDisableSchema,
+  forgotPasswordSchema,
+  verifyForgotPasswordOtpSchema,
+  resetPasswordWithOtpSchema,
 } = require('../utils/validators');
 const { authenticate } = require('../middleware/auth');
 const { loginRateLimit } = require('../middleware/rateLimiter');
 const authController = require('../controllers/auth.controller');
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 const router = express.Router();
 
@@ -16,16 +25,9 @@ const router = express.Router();
  * Authentication Routes
  */
 
-/**
- * POST /api/auth/register
- * Register a new user
- * Public endpoint
- */
-router.post(
-  '/register',
-  validate(registerSchema),
-  authController.register
-);
+// POST /api/auth/register removed — self-service signup is disabled.
+// Accounts are now created exclusively by admins via POST /api/admin/users
+// (super_admin only — see admin.routes.js / admin.controller.js createUser).
 
 /**
  * POST /api/auth/login
@@ -86,7 +88,34 @@ router.post(
 );
 
 /**
+ * PUT /api/auth/profile
+ * Update current user's profile information
+ */
+router.put(
+  '/profile',
+  authenticate,
+  validate(profileUpdateSchema),
+  authController.updateProfile
+);
+
+/**
+ * POST /api/auth/profile/photo
+ * Upload current user's profile photo
+ */
+router.post(
+  '/profile/photo',
+  authenticate,
+  upload.single('photo'),
+  authController.uploadProfilePhoto
+);
+
+/**
  * MFA Routes (Multi-Factor Authentication)
+ * FIX (2FA build-out): none of these had a validate() schema wired in —
+ * req.validated was always undefined, so every one of these endpoints
+ * crashed before reaching any real logic. /mfa/validate is also now
+ * rate-limited the same as /login, since it's a second unauthenticated
+ * entry point that accepts a short numeric code.
  */
 
 /**
@@ -108,16 +137,20 @@ router.post(
 router.post(
   '/mfa/verify',
   authenticate,
+  validate(mfaVerifySchema),
   require('../controllers/mfa.controller').verifyMFA
 );
 
 /**
  * POST /api/auth/mfa/validate
- * Validate TOTP token during login
- * Public endpoint (used after initial login)
+ * Second step of login for an MFA-enabled account — takes the
+ * mfa_pending token issued by login() plus a TOTP or backup code.
+ * Public endpoint (used after initial login, before real tokens exist).
  */
 router.post(
   '/mfa/validate',
+  loginRateLimit,
+  validate(mfaValidateSchema),
   require('../controllers/mfa.controller').validateMFAToken
 );
 
@@ -129,6 +162,7 @@ router.post(
 router.post(
   '/mfa/disable',
   authenticate,
+  validate(mfaDisableSchema),
   require('../controllers/mfa.controller').disableMFA
 );
 
@@ -141,6 +175,48 @@ router.get(
   '/mfa/status',
   authenticate,
   require('../controllers/mfa.controller').getMFAStatus
+);
+
+/**
+ * Forgot Password (email OTP)
+ * ADDED: self-service reset, verified the same way login's MFA step
+ * verifies a code. All three are public (no `authenticate`) since the
+ * whole point is recovering access without being logged in, and all
+ * three are rate-limited the same as /login since each accepts either an
+ * email or a short numeric code from an unauthenticated caller.
+ */
+
+/**
+ * POST /api/auth/forgot-password
+ * Body: { email }
+ */
+router.post(
+  '/forgot-password',
+  loginRateLimit,
+  validate(forgotPasswordSchema),
+  authController.forgotPassword
+);
+
+/**
+ * POST /api/auth/forgot-password/verify
+ * Body: { email, otp }
+ */
+router.post(
+  '/forgot-password/verify',
+  loginRateLimit,
+  validate(verifyForgotPasswordOtpSchema),
+  authController.verifyForgotPasswordOtp
+);
+
+/**
+ * POST /api/auth/forgot-password/reset
+ * Body: { resetToken, newPassword, confirmPassword }
+ */
+router.post(
+  '/forgot-password/reset',
+  loginRateLimit,
+  validate(resetPasswordWithOtpSchema),
+  authController.resetPasswordWithOtp
 );
 
 module.exports = router;

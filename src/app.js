@@ -2,6 +2,8 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
+const fs = require('fs');
+const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 
 const { errorHandler, notFoundHandler } = require('./middleware/errorHandler');
@@ -31,6 +33,9 @@ const queueRoutes = require('./routes/queue.routes');
 const dialysisRoutes = require('./routes/dialysis.routes');
 const icuRoutes = require('./routes/icu.routes');
 const nursingRoutes = require('./routes/nursing.routes');
+const lookupsRoutes = require('./routes/lookups.routes');
+const notificationsRoutes = require('./routes/notifications.routes');
+const messagesRoutes = require('./routes/messages.routes');
 
 /**
  * Express Application Setup
@@ -74,11 +79,21 @@ app.use(helmet({
  * CORS - Cross-Origin Resource Sharing
  */
 const corsOptions = {
-  origin: (process.env.CORS_ORIGIN || 'http://localhost:3001').split(','),
+  origin: (origin, callback) => {
+    // Allow requests with no origin (mobile apps, curl, Postman)
+    if (!origin) return callback(null, true);
+    // Allow any localhost port (Flutter web dev on any port)
+    if (/^http:\/\/localhost(:\d+)?$/.test(origin)) return callback(null, true);
+    // Allow configured origins from env
+    const allowed = (process.env.CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (allowed.includes(origin)) return callback(null, true);
+    callback(new Error(`CORS: origin ${origin} not allowed`));
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID'],
   exposedHeaders: ['X-Request-ID', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'Retry-After'],
+  exposedHeaders: ['X-Request-ID', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'Retry-After', 'Content-Disposition'],
   maxAge: 86400, // 24 hours
 };
 
@@ -89,6 +104,12 @@ app.use(cors(corsOptions));
  */
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+const uploadsPath = path.join(__dirname, '..', 'uploads');
+if (!fs.existsSync(uploadsPath)) {
+  fs.mkdirSync(uploadsPath, { recursive: true });
+}
+app.use('/uploads', express.static(uploadsPath));
 
 /**
  * Request ID Middleware
@@ -181,6 +202,9 @@ app.use('/api/interop', interopRoutes);
 app.use('/api/dialysis', dialysisRoutes);
 app.use('/api/icu', icuRoutes);
 app.use('/api/nursing', nursingRoutes);
+app.use('/api/lookups', lookupsRoutes);
+app.use('/api/notifications', notificationsRoutes);
+app.use('/api/messages', messagesRoutes);
 
 // ============================================================
 // ERROR HANDLING

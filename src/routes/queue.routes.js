@@ -1,9 +1,10 @@
 const express = require('express');
 const { authenticate, authorize } = require('../middleware/auth');
-const { USER_ROLES } = require('../utils/constants');
+const { USER_ROLES, ALL_STAFF_ROLES } = require('../utils/constants');
 const {
   queueCheckInSchema,
   queueStatusUpdateSchema,
+  queueChangesSchema,
   validate,
 } = require('../utils/validators');
 const queueController = require('../controllers/queue.controller');
@@ -29,6 +30,7 @@ router.post(
     USER_ROLES.CLINICAL_OFFICER,
     USER_ROLES.NURSE,
     USER_ROLES.CLINICIAN,
+    USER_ROLES.MEDICAL_DIRECTOR,
     USER_ROLES.SUPER_ADMIN,
     USER_ROLES.SYSTEM_ADMIN
   ),
@@ -40,21 +42,49 @@ router.post(
  * GET /api/queue
  * Get department queue
  * Query: ?dept=dept_id&status=waiting,called,in_consultation
- * Roles: Authenticated
+ * Roles: any authenticated staff member — every clinical/reception role
+ * needs to see who's waiting in their department.
+ * FIX (RBAC audit): explicit ALL_STAFF_ROLES allow-list instead of bare
+ * `authenticate`.
  */
 router.get(
   '/',
   authenticate,
+  authorize(...ALL_STAFF_ROLES),
   queueController.getQueueByDepartment
+);
+
+/**
+ * GET /api/queue/changes
+ * Delta pull for the offline sync engine — must be registered before
+ * GET /:id or Express would match "changes" as an :id param.
+ */
+router.get(
+  '/changes',
+  authenticate,
+  authorize(
+    USER_ROLES.RECEPTIONIST,
+    USER_ROLES.CLINICAL_OFFICER,
+    USER_ROLES.NURSE,
+    USER_ROLES.CLINICIAN,
+    USER_ROLES.MEDICAL_DIRECTOR,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.SYSTEM_ADMIN
+  ),
+  validate(queueChangesSchema),
+  queueController.getQueueChanges
 );
 
 /**
  * GET /api/queue/:id
  * Get queue entry details
+ * FIX (RBAC audit): explicit ALL_STAFF_ROLES allow-list instead of bare
+ * `authenticate`.
  */
 router.get(
   '/:id',
   authenticate,
+  authorize(...ALL_STAFF_ROLES),
   queueController.getQueueEntry
 );
 
@@ -99,10 +129,13 @@ router.put(
 /**
  * GET /api/queue/stats/:deptId
  * Get queue statistics
+ * FIX (RBAC audit): explicit ALL_STAFF_ROLES allow-list instead of bare
+ * `authenticate`.
  */
 router.get(
   '/stats/:deptId',
   authenticate,
+  authorize(...ALL_STAFF_ROLES),
   queueController.getQueueStats
 );
 

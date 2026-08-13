@@ -8,7 +8,6 @@ import 'package:mustteach_emr/presentation/providers/auth_provider.dart';
 import 'package:mustteach_emr/presentation/widgets/notifications/app_alert.dart';
 import 'package:mustteach_emr/presentation/widgets/department_picker_field.dart';
 import 'package:mustteach_emr/presentation/widgets/appointment_picker_field.dart';
-import 'package:mustteach_emr/presentation/widgets/auth_widgets.dart';
 import 'package:mustteach_emr/core/localization/app_strings.dart';
 import 'package:mustteach_emr/core/localization/language_provider.dart';
 import 'package:mustteach_emr/core/localization/app_language.dart';
@@ -377,7 +376,19 @@ class _QueueScreenState extends ConsumerState<QueueScreen>
                 ],
               ),
             ),
-            const AttributionFooter(),
+            // ADDED (system-wide footer attribution): this screen has its
+            // own AppBar/Scaffold rather than going through
+            // AuthenticatedShell, so it needs the footer added directly.
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Center(
+                child: Text(
+                  'Developed by CyberNexus Team',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 11, color: AppTheme.inkFaint),
+                ),
+              ),
+            ),
           ],
         ),
       ),

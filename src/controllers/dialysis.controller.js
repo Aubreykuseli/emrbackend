@@ -1,28 +1,161 @@
-const { createClient } = require('@supabase/supabase-js');
-const { AppError, asyncHandler } = require('../utils/errors');
-
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+const { supabase } = require('../config/supabase');
+const { AppError, NotFoundError, DatabaseError, asyncHandler } = require('../utils/errors');
 
 /**
  * Dialysis & CKD Management Controller
  * M12: Dialysis module - patient management, sessions, prescriptions
+ *
+ * FIX: this whole file previously targeted columns that don't exist on the
+ * real `dialysis_patients` table (comorbidities, vascular_access_type,
+ * registration_date, status, created_by — see must_database.sql, which only
+ * has ckd_stage/dialysis_start_date/access_type/access_site/
+ * target_weight_kg/dialysis_frequency/is_active/registered_by). Every write
+ * would have failed at the database (and the ckd_stage default 'stage_5'
+ * isn't even a valid value of the public.ckd_stage enum). Rewritten to
+ * match the real schema, and switched from a second ad-hoc Supabase client
+ * to the shared one in config/supabase.js (same pattern as every other
+ * controller) so this respects the same connection config as the rest of
+ * the API.
  */
+
+/** Shapes a `dialysis_patients` row (with its embedded `patients` join) into
+ * the flat camelCase response shape the Flutter DialysisModel expects —
+ * mirrors patients.controller.js's searchPatients response shaping. */
+const toDialysisPatientResponse = (row) => {
+  const patient = row.patients || {};
+  const fullName = [patient.first_name, patient.middle_name, patient.last_name]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    dialysisPatientId: row.id,
+    patientId: row.patient_id,
+    patientName: fullName || null,
+    hospitalNo: patient.hospital_no || null,
+    sex: patient.sex || null,
+    ckdStage: row.ckd_stage,
+    dialysisStartDate: row.dialysis_start_date,
+    accessType: row.access_type,
+    accessSite: row.access_site,
+    targetWeightKg: row.target_weight_kg,
+    dialysisFrequency: row.dialysis_frequency,
+    isActive: row.is_active,
+    registeredBy: row.registered_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
+
+const DIALYSIS_PATIENT_SELECT =
+  'id, patient_id, ckd_stage, dialysis_start_date, access_type, access_site, ' +
+  'target_weight_kg, dialysis_frequency, is_active, registered_by, created_at, updated_at, ' +
+  'patients(hospital_no, first_name, middle_name, last_name, sex, date_of_birth)';
+
+/**
+ * GET /api/dialysis/patients
+ * List/search dialysis-program patients (paginated, filterable, sortable).
+ * Query: ?search=&page=&limit=&orderBy=&orderDir=&ckdStage=&accessType=&isActive=
+ *
+ * ADDED: this endpoint didn't exist — the new Dialysis screen's main list
+ * (search + filter + sort + table, matching PatientsScreen/
+ * AdmissionsScreen) needs it. Follows the same "resolve matching patient
+ * ids first, then filter the base table" pattern listAdmissions uses,
+ * since PostgREST can't ilike-search across a joined table inside the same
+ * .or() as the base table's own columns.
+ */
+exports.getDialysisPatients = asyncHandler(async (req, res) => {
+  const {
+    search,
+    page = 1,
+    limit = 20,
+    orderBy = 'created_at',
+    orderDir = 'desc',
+    ckdStage,
+    accessType,
+    isActive,
+  } = req.validated;
+
+  const offset = (page - 1) * limit;
+  const ascending = orderDir === 'asc';
+
+  let matchingPatientIds = null;
+  if (search) {
+    const { data: matchingPatients, error: patientSearchError } = await supabase
+      .from('patients')
+      .select('id')
+      .or(
+        `hospital_no.ilike.%${search}%,first_name.ilike.%${search}%,last_name.ilike.%${search}%,national_id.ilike.%${search}%`
+      );
+
+    if (patientSearchError) {
+      throw new DatabaseError(`Failed to search dialysis patients: ${patientSearchError.message}`);
+    }
+    matchingPatientIds = (matchingPatients || []).map((p) => p.id);
+  }
+
+  let query = supabase
+    .from('dialysis_patients')
+    .select(DIALYSIS_PATIENT_SELECT, { count: 'exact' });
+
+  if (search) {
+    if (matchingPatientIds.length === 0) {
+      // No patient matched the search text — return an empty page rather
+      // than an unfiltered one.
+      return res.status(200).json({
+        success: true,
+        data: [],
+        pagination: { page, limit, total: 0, pages: 0 },
+      });
+    }
+    query = query.in('patient_id', matchingPatientIds);
+  }
+
+  if (ckdStage) query = query.eq('ckd_stage', ckdStage);
+  if (accessType) query = query.eq('access_type', accessType);
+  if (isActive !== undefined) query = query.eq('is_active', isActive);
+
+  // patient_name isn't a column on dialysis_patients itself — it lives on
+  // the joined patients table, so it needs PostgREST's foreignTable
+  // ordering rather than a plain .order().
+  if (orderBy === 'patient_name') {
+    query = query.order('last_name', { foreignTable: 'patients', ascending });
+  } else {
+    query = query.order(orderBy, { ascending });
+  }
+
+  query = query.range(offset, offset + limit - 1);
+
+  const { data: rows, error, count } = await query;
+
+  if (error) throw new DatabaseError(`Failed to fetch dialysis patients: ${error.message}`);
+
+  res.status(200).json({
+    success: true,
+    data: (rows || []).map(toDialysisPatientResponse),
+    pagination: {
+      page,
+      limit,
+      total: count || 0,
+      pages: Math.ceil((count || 0) / limit),
+    },
+  });
+});
 
 /**
  * POST /api/dialysis/patients
  * Register patient for dialysis program
- * Body: { patient_id, ckd_stage, comorbidities, vascular_access_type }
+ * Body: { patientId, ckdStage, dialysisStartDate, accessType, accessSite, targetWeightKg, dialysisFrequency }
  */
 exports.registerDialysisPatient = asyncHandler(async (req, res) => {
-  const { patientId, ckdStage, comorbidities, vascularAccessType } = req.validated;
+  const {
+    patientId,
+    ckdStage,
+    dialysisStartDate,
+    accessType,
+    accessSite,
+    targetWeightKg,
+    dialysisFrequency,
+  } = req.validated;
   const user_id = req.user.id;
-
-  if (!patientId) {
-    throw new AppError('patientId is required', 400);
-  }
 
   // Verify patient exists
   const { data: patient } = await supabase
@@ -32,40 +165,52 @@ exports.registerDialysisPatient = asyncHandler(async (req, res) => {
     .single();
 
   if (!patient) {
-    throw new AppError('Patient not found', 404);
+    throw new NotFoundError('Patient');
   }
 
-  // Create dialysis patient record
+  // Guard against double-registering the same patient into the program.
+  const { data: existing } = await supabase
+    .from('dialysis_patients')
+    .select('id')
+    .eq('patient_id', patientId)
+    .maybeSingle();
+
+  if (existing) {
+    throw new AppError('This patient is already registered in the dialysis program', 409, 'CONFLICT');
+  }
+
   const { data: dialysisPatient, error } = await supabase
     .from('dialysis_patients')
     .insert([{
       patient_id: patientId,
-      ckd_stage: ckdStage || 'stage_5',
-      comorbidities: comorbidities || [],
-      vascular_access_type: vascularAccessType || 'arteriovenous_fistula',
-      registration_date: new Date().toISOString(),
-      status: 'active',
-      created_by: user_id,
+      ckd_stage: ckdStage || '5',
+      dialysis_start_date: dialysisStartDate || new Date().toISOString().slice(0, 10),
+      access_type: accessType || null,
+      access_site: accessSite || null,
+      target_weight_kg: targetWeightKg || null,
+      dialysis_frequency: dialysisFrequency || null,
+      is_active: true,
+      registered_by: user_id,
     }])
-    .select()
+    .select(DIALYSIS_PATIENT_SELECT)
     .single();
 
-  if (error) throw new AppError(error.message, 500);
+  if (error) throw new DatabaseError(error.message);
 
-  // Audit log
   await supabase.from('audit_logs').insert([{
     user_id,
-    entity_type: 'dialysis_patient',
-    entity_id: dialysisPatient.id,
-    action: 'register',
-    description: `Patient registered for dialysis: ${patient_id}`,
-    timestamp: new Date().toISOString(),
+    action: 'INSERT',
+    table_name: 'dialysis_patients',
+    record_id: dialysisPatient.id,
+    new_data: dialysisPatient,
+    ip_address: req.auditContext?.ip,
+    user_agent: req.auditContext?.userAgent,
   }]);
 
   res.status(201).json({
     success: true,
     message: 'Patient registered for dialysis program',
-    data: dialysisPatient,
+    data: toDialysisPatientResponse(dialysisPatient),
   });
 });
 
@@ -79,19 +224,76 @@ exports.getDialysisPatient = asyncHandler(async (req, res) => {
   const { data: dialysisPatient, error } = await supabase
     .from('dialysis_patients')
     .select(`
-      *, 
-      patients(hospital_no, first_name, last_name, date_of_birth),
-      dialysis_sessions(id, session_date, status, duration_minutes),
-      dialysis_prescriptions(id, prescription_date, modality)
+      ${DIALYSIS_PATIENT_SELECT},
+      dialysis_sessions(id, session_date, status, session_outcome),
+      dialysis_prescriptions(id, dialysis_type, valid_from, valid_to)
     `)
     .eq('id', id)
     .single();
 
-  if (error) throw new AppError('Dialysis patient not found', 404);
+  if (error || !dialysisPatient) throw new NotFoundError('Dialysis patient');
+
+  const response = toDialysisPatientResponse(dialysisPatient);
+  response.sessions = dialysisPatient.dialysis_sessions || [];
+  response.prescriptions = dialysisPatient.dialysis_prescriptions || [];
 
   res.status(200).json({
     success: true,
-    data: dialysisPatient,
+    data: response,
+  });
+});
+
+/**
+ * PUT /api/dialysis/patients/:id
+ * Update a dialysis patient's clinical/program details.
+ * Body: { ckdStage, dialysisStartDate, accessType, accessSite, targetWeightKg, dialysisFrequency }
+ *
+ * ADDED: needed by the Dialysis screen's Edit action — there was no update
+ * endpoint at all before.
+ */
+exports.updateDialysisPatient = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const {
+    ckdStage,
+    dialysisStartDate,
+    accessType,
+    accessSite,
+    targetWeightKg,
+    dialysisFrequency,
+  } = req.validated;
+  const user_id = req.user.id;
+
+  const updates = { updated_at: new Date().toISOString() };
+  if (ckdStage !== undefined) updates.ckd_stage = ckdStage;
+  if (dialysisStartDate !== undefined) updates.dialysis_start_date = dialysisStartDate;
+  if (accessType !== undefined) updates.access_type = accessType;
+  if (accessSite !== undefined) updates.access_site = accessSite;
+  if (targetWeightKg !== undefined) updates.target_weight_kg = targetWeightKg;
+  if (dialysisFrequency !== undefined) updates.dialysis_frequency = dialysisFrequency;
+
+  const { data: dialysisPatient, error } = await supabase
+    .from('dialysis_patients')
+    .update(updates)
+    .eq('id', id)
+    .select(DIALYSIS_PATIENT_SELECT)
+    .single();
+
+  if (error || !dialysisPatient) throw new NotFoundError('Dialysis patient');
+
+  await supabase.from('audit_logs').insert([{
+    user_id,
+    action: 'UPDATE',
+    table_name: 'dialysis_patients',
+    record_id: id,
+    new_data: updates,
+    ip_address: req.auditContext?.ip,
+    user_agent: req.auditContext?.userAgent,
+  }]);
+
+  res.status(200).json({
+    success: true,
+    message: 'Dialysis patient updated',
+    data: toDialysisPatientResponse(dialysisPatient),
   });
 });
 
@@ -271,41 +473,45 @@ exports.getCKDDashboard = asyncHandler(async (req, res) => {
 
 /**
  * PUT /api/dialysis/patients/:id/status
- * Update dialysis patient status
- * Body: { status }
+ * Activate/deactivate a dialysis patient (e.g. discharged from the program,
+ * transferred, deceased — tracked as a single boolean rather than a status
+ * enum, matching the real `is_active` column; free-text reason for the
+ * change, if any, belongs in a clinical note rather than this table).
+ * Body: { isActive }
+ *
+ * FIX: previously wrote to a `status` text column that doesn't exist on
+ * `dialysis_patients` (only `is_active` boolean does) — every call here
+ * would have failed at the database.
  */
 exports.updateDialysisPatientStatus = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { status } = req.validated;
+  const { isActive } = req.validated;
   const user_id = req.user.id;
-
-  const validStatuses = ['active', 'paused', 'discharged', 'deceased', 'transferred'];
-  if (!validStatuses.includes(status)) {
-    throw new AppError(`Invalid status. Must be one of: ${validStatuses.join(', ')}`, 400);
-  }
 
   const { data: patient, error } = await supabase
     .from('dialysis_patients')
-    .update({ status, updated_at: new Date().toISOString() })
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
     .eq('id', id)
-    .select()
+    .select(DIALYSIS_PATIENT_SELECT)
     .single();
 
-  if (error) throw new AppError('Dialysis patient not found', 404);
+  if (error || !patient) throw new NotFoundError('Dialysis patient');
 
-  // Audit log
   await supabase.from('audit_logs').insert([{
     user_id,
-    entity_type: 'dialysis_patient',
-    entity_id: id,
-    action: 'status_update',
-    description: `Status changed to: ${status}`,
-    timestamp: new Date().toISOString(),
+    action: 'UPDATE',
+    table_name: 'dialysis_patients',
+    record_id: id,
+    new_data: { is_active: isActive },
+    ip_address: req.auditContext?.ip,
+    user_agent: req.auditContext?.userAgent,
   }]);
 
   res.status(200).json({
     success: true,
-    message: `Dialysis patient status updated to ${status}`,
-    data: patient,
+    message: isActive
+      ? 'Dialysis patient reactivated'
+      : 'Dialysis patient deactivated',
+    data: toDialysisPatientResponse(patient),
   });
 });

@@ -9,6 +9,7 @@ import 'package:mustteach_emr/config/theme.dart';
 import 'package:mustteach_emr/core/navigation/app_navigator.dart';
 import 'package:mustteach_emr/presentation/screens/splash_screen.dart';
 import 'package:mustteach_emr/presentation/providers/notification_provider.dart';
+import 'package:mustteach_emr/presentation/providers/message_provider.dart';
 import 'package:mustteach_emr/presentation/widgets/sync_status_chip.dart';
 
 void main() async {
@@ -75,13 +76,15 @@ class MyApp extends StatelessWidget {
       builder: (context, child) {
         return SyncBootstrap(
           child: NotificationsBootstrap(
-            child: Stack(
-              children: [
-                if (child != null) child,
-                const Positioned.fill(
-                  child: SafeArea(child: SyncStatusChip()),
-                ),
-              ],
+            child: MessagesBootstrap(
+              child: Stack(
+                children: [
+                  if (child != null) child,
+                  const Positioned.fill(
+                    child: SafeArea(child: SyncStatusChip()),
+                  ),
+                ],
+              ),
             ),
           ),
         );

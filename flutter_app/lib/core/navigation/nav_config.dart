@@ -72,6 +72,8 @@ List<ModuleGroup> navGroupsForRole(
       icon: Icons.layers_rounded,
       items: [
         ModuleItem('overview', tr('navOverview'), tr('navOverviewDesc'), Icons.grid_view_rounded),
+        ModuleItem('notifications', tr('navNotifications'), tr('navNotificationsDesc'), Icons.notifications_rounded),
+        ModuleItem('messages', tr('navMessages'), tr('navMessagesDesc'), Icons.mail_rounded),
         ModuleItem('patients', tr('navPatients'), tr('navPatientsDesc'), Icons.people_alt_rounded),
         ModuleItem('appointments', tr('navAppointments'), tr('navAppointmentsDesc'), Icons.calendar_month_rounded),
         ModuleItem('admissions', tr('navAdmissions'), tr('navAdmissionsDesc'), Icons.local_hospital_rounded),
@@ -130,6 +132,16 @@ List<ModuleGroup> navGroupsForRole(
   bool isVisible(String key) {
     switch (key) {
       case 'overview':
+        return true;
+      case 'notifications':
+        // No backend authorize() restriction — every role gets their own
+        // per-user notification inbox, same as the header bell.
+        return true;
+      case 'messages':
+        // No backend authorize() restriction — every role can message
+        // every other role, same as the header message icon. Broadcasting
+        // (not this nav item, just the compose action inside the screen)
+        // is separately gated by RolePermissions.canBroadcastMessages.
         return true;
       case 'patients':
         return RolePermissions.canAccessPatients(role);

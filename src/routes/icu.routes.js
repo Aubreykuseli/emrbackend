@@ -3,8 +3,13 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { USER_ROLES } = require('../utils/constants');
 const {
   icuAdmissionSchema,
+  icuAdmissionChangesSchema,
   icuObservationSchema,
+  icuObservationChangesSchema,
   infusionSchema,
+  infusionStopSchema,
+  infusionChangesSchema,
+  icuDischargeSchema,
   validate,
 } = require('../utils/validators');
 const icuController = require('../controllers/icu.controller');
@@ -13,131 +18,163 @@ const router = express.Router();
 
 /**
  * ICU / HDU / Critical Care Routes
- * M13: ICU module
+ *
+ * FIX: stopInfusion (PUT /infusions/:id/stop) and dischargeFromICU
+ * (POST /discharge) previously had no `validate()` middleware wired in at
+ * all, so req.validated was always undefined in the controller. Also
+ * added ICU_NURSE (was missing everywhere despite being exactly the role
+ * this module is for) and SYSTEM_ADMIN (missing from several routes) for
+ * consistency with every other clinical module's role lists.
  */
+
+const ICU_WRITE_ROLES = [
+  USER_ROLES.CLINICIAN,
+  USER_ROLES.SPECIALIST,
+  USER_ROLES.MEDICAL_DIRECTOR,
+  USER_ROLES.SUPER_ADMIN,
+  USER_ROLES.SYSTEM_ADMIN,
+];
+
+const ICU_OBSERVATION_ROLES = [
+  USER_ROLES.CLINICAL_OFFICER,
+  USER_ROLES.NURSE,
+  USER_ROLES.ICU_NURSE,
+  USER_ROLES.CLINICIAN,
+  USER_ROLES.SPECIALIST,
+  USER_ROLES.MEDICAL_DIRECTOR,
+  USER_ROLES.SUPER_ADMIN,
+  USER_ROLES.SYSTEM_ADMIN,
+];
+
+const ICU_INFUSION_ROLES = [
+  USER_ROLES.NURSE,
+  USER_ROLES.ICU_NURSE,
+  USER_ROLES.CLINICIAN,
+  USER_ROLES.SPECIALIST,
+  USER_ROLES.MEDICAL_DIRECTOR,
+  USER_ROLES.SUPER_ADMIN,
+  USER_ROLES.SYSTEM_ADMIN,
+];
+
+// Broad read access — anyone who can see a patient's chart in a critical
+// care context should be able to view ICU data, same role set as
+// ICU_OBSERVATION_ROLES.
+const ICU_READ_ROLES = ICU_OBSERVATION_ROLES;
 
 /**
  * POST /api/icu/admissions
- * Admit patient to ICU/HDU
- * Body: { patient_id, unit_type, acuity_level, indication }
- * Roles: clinician, medical_director, super_admin
+ * Admit patient to ICU/HDU (start critical-care documentation for an
+ * already-admitted patient — see icu.controller.js's file header)
  */
 router.post(
   '/admissions',
   authenticate,
-  authorize(
-    USER_ROLES.CLINICIAN,
-    USER_ROLES.SPECIALIST,
-    USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN,
-    USER_ROLES.SYSTEM_ADMIN
-  ),
+  authorize(...ICU_WRITE_ROLES),
   validate(icuAdmissionSchema),
   icuController.admitToICU
 );
 
 /**
+ * GET /api/icu/census
+ * ADDED — active ICU/HDU patient list, grouped by unit type.
+ */
+router.get('/census', authenticate, authorize(...ICU_READ_ROLES), icuController.getICUCensus);
+
+/**
+ * GET /api/icu/admissions/changes
+ * ADDED — offline delta-sync pull for the ICU census. Registered before
+ * /admissions/:id below so Express doesn't try to match "changes" as an
+ * :id param.
+ */
+router.get('/admissions/changes', authenticate, authorize(...ICU_READ_ROLES), validate(icuAdmissionChangesSchema), icuController.getICUAdmissionChanges);
+
+/**
  * GET /api/icu/admissions/:id
  * Get ICU admission details
  */
-router.get(
-  '/admissions/:id',
-  authenticate,
-  icuController.getICUAdmission
-);
+router.get('/admissions/:id', authenticate, authorize(...ICU_READ_ROLES), icuController.getICUAdmission);
 
 /**
  * POST /api/icu/observations
- * Record ICU observation with EWS calculation
- * Body: { icu_admission_id, observation_data }
- * Roles: clinical_officer, nurse, clinician
+ * Record ICU observation (critical-care flowsheet entry)
  */
 router.post(
   '/observations',
   authenticate,
-  authorize(
-    USER_ROLES.CLINICAL_OFFICER,
-    USER_ROLES.NURSE,
-    USER_ROLES.CLINICIAN,
-    USER_ROLES.SUPER_ADMIN
-  ),
+  authorize(...ICU_OBSERVATION_ROLES),
   validate(icuObservationSchema),
   icuController.recordICUObservation
 );
 
 /**
+ * GET /api/icu/observations/changes
+ * ADDED — offline delta-sync pull across all admissions. Registered
+ * before /observations/:admissionId for the same routing reason as
+ * /admissions/changes above.
+ */
+router.get('/observations/changes', authenticate, authorize(...ICU_READ_ROLES), validate(icuObservationChangesSchema), icuController.getICUObservationChanges);
+
+/**
  * GET /api/icu/observations/:admissionId
  * Get ICU observations
- * Query: ?limit=20&from_time=time
+ * Query: ?limit=20&fromTime=<ISO datetime>
  */
-router.get(
-  '/observations/:admissionId',
-  authenticate,
-  icuController.getICUObservations
-);
+router.get('/observations/:admissionId', authenticate, authorize(...ICU_READ_ROLES), icuController.getICUObservations);
 
 /**
  * POST /api/icu/infusions
  * Record infusion/IV therapy
- * Body: { icu_admission_id, drug_name, concentration, rate, route, indication }
- * Roles: nurse, clinician
  */
 router.post(
   '/infusions',
   authenticate,
-  authorize(
-    USER_ROLES.NURSE,
-    USER_ROLES.CLINICIAN,
-    USER_ROLES.SUPER_ADMIN,
-    USER_ROLES.SYSTEM_ADMIN
-  ),
+  authorize(...ICU_INFUSION_ROLES),
   validate(infusionSchema),
   icuController.recordInfusion
 );
 
 /**
+ * GET /api/icu/infusions/changes
+ * ADDED — offline delta-sync pull across all admissions. Registered
+ * before /infusions/:admissionId for the same routing reason as
+ * /admissions/changes above.
+ */
+router.get('/infusions/changes', authenticate, authorize(...ICU_READ_ROLES), validate(infusionChangesSchema), icuController.getInfusionChanges);
+
+/**
+ * GET /api/icu/infusions/:admissionId
+ * ADDED — list infusions (active + recently stopped) for an admission.
+ */
+router.get('/infusions/:admissionId', authenticate, authorize(...ICU_READ_ROLES), icuController.getInfusions);
+
+/**
  * PUT /api/icu/infusions/:id/stop
  * Stop infusion
- * Body: { reason, end_time }
  */
 router.put(
   '/infusions/:id/stop',
   authenticate,
-  authorize(
-    USER_ROLES.NURSE,
-    USER_ROLES.CLINICIAN,
-    USER_ROLES.SUPER_ADMIN
-  ),
+  authorize(...ICU_INFUSION_ROLES),
+  validate(infusionStopSchema),
   icuController.stopInfusion
 );
 
 /**
  * POST /api/icu/discharge
- * Discharge from ICU
- * Body: { icu_admission_id, discharge_reason, disposition }
- * Roles: medical_director, clinician, super_admin
+ * Close out an ICU critical-care episode
  */
 router.post(
   '/discharge',
   authenticate,
-  authorize(
-    USER_ROLES.CLINICIAN,
-    USER_ROLES.SPECIALIST,
-    USER_ROLES.MEDICAL_DIRECTOR,
-    USER_ROLES.SUPER_ADMIN
-  ),
+  authorize(...ICU_WRITE_ROLES),
+  validate(icuDischargeSchema),
   icuController.dischargeFromICU
 );
 
 /**
  * GET /api/icu/dashboard/:unitType
- * Get ICU dashboard stats
- * Routes: ICU, HDU, Critical_care
+ * ICU unit dashboard — census + acuity indicators (icu | hdu)
  */
-router.get(
-  '/dashboard/:unitType',
-  authenticate,
-  icuController.getICUDashboard
-);
+router.get('/dashboard/:unitType', authenticate, authorize(...ICU_READ_ROLES), icuController.getICUDashboard);
 
 module.exports = router;

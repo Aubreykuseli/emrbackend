@@ -5,11 +5,29 @@ const {
   encounterUpdateSchema,
   encounterCloseSchema,
   encounterSearchSchema,
+  encounterChangesSchema,
   paginationSchema,
 } = require('../utils/validators');
 const { authenticate, authorize } = require('../middleware/auth');
 const { USER_ROLES } = require('../utils/constants');
 const encountersController = require('../controllers/encounters.controller');
+
+// FIX (RBAC audit): list/get/update/close/patient-history were only wrapped
+// in `authenticate` with no `authorize()` at all — any authenticated role
+// (billing officer, receptionist, ward clerk, student...) could read or
+// modify every clinical encounter in the system. Restricted to the roles
+// that actually run encounters, matching the existing POST / role list.
+const ENCOUNTER_ROLES = [
+  USER_ROLES.CLINICIAN,
+  USER_ROLES.CLINICAL_OFFICER,
+  USER_ROLES.SPECIALIST,
+  USER_ROLES.SURGEON,
+  USER_ROLES.NURSE,
+  USER_ROLES.ICU_NURSE,
+  USER_ROLES.MEDICAL_DIRECTOR,
+  USER_ROLES.SUPER_ADMIN,
+  USER_ROLES.SYSTEM_ADMIN,
+];
 
 const router = express.Router();
 
@@ -38,12 +56,42 @@ router.post(
 );
 
 /**
+ * GET /api/encounters
+ * List/search all encounters (paginated, filterable by status/type/dept)
+ * ADDED: was missing entirely — the Encounters screen's main list calls
+ * exactly this path and had nowhere to go, so it always rendered empty.
+ */
+router.get(
+  '/',
+  authenticate,
+  authorize(...ENCOUNTER_ROLES),
+  validate(encounterSearchSchema),
+  encountersController.listEncounters
+);
+
+/**
+ * GET /api/encounters/changes
+ * Delta pull for the offline sync engine — must be registered before
+ * GET /:id below; /:id is a single-segment param route and would
+ * otherwise swallow /changes as id="changes" and never reach this
+ * handler (same shadowing behavior documented on GET /admissions/changes).
+ */
+router.get(
+  '/changes',
+  authenticate,
+  authorize(...ENCOUNTER_ROLES),
+  validate(encounterChangesSchema),
+  encountersController.getEncounterChanges
+);
+
+/**
  * GET /api/encounters/:id
  * Get encounter by ID with full details
  */
 router.get(
   '/:id',
   authenticate,
+  authorize(...ENCOUNTER_ROLES),
   encountersController.getEncounter
 );
 
@@ -54,6 +102,7 @@ router.get(
 router.put(
   '/:id',
   authenticate,
+  authorize(...ENCOUNTER_ROLES),
   validate(encounterUpdateSchema),
   encountersController.updateEncounter
 );
@@ -65,6 +114,7 @@ router.put(
 router.get(
   '/patient/:patientId',
   authenticate,
+  authorize(...ENCOUNTER_ROLES),
   validate(paginationSchema),
   encountersController.getPatientEncounters
 );
@@ -76,6 +126,7 @@ router.get(
 router.post(
   '/:id/close',
   authenticate,
+  authorize(...ENCOUNTER_ROLES),
   validate(encounterCloseSchema),
   encountersController.closeEncounter
 );

@@ -56,9 +56,24 @@ class InvoicePdfGenerator {
     final globalLogo = await _tryLoadAsset('assets/images/global.png');
 
     final generatedAt = DateTime.now();
+
+    // FIX: same Unicode gap as PatientPdfGenerator — pdf's default
+    // Helvetica can't draw the "—" placeholder dash or any non-ASCII
+    // character, so set the same Noto Sans font on the document theme.
+    final baseFont = await _tryLoadFont('assets/fonts/NotoSans-Regular.ttf');
+    final italicFont = await _tryLoadFont('assets/fonts/NotoSans-Italic.ttf');
+
     final doc = pw.Document(
       title: '${tr('invoiceDocTitle')} — ${invoice.invoiceNo}',
       author: 'MustTeach EMR',
+      theme: baseFont != null
+          ? pw.ThemeData.withFont(
+              base: baseFont,
+              bold: baseFont,
+              italic: italicFont ?? baseFont,
+              boldItalic: italicFont ?? baseFont,
+            )
+          : null,
     );
 
     doc.addPage(
@@ -92,6 +107,15 @@ class InvoicePdfGenerator {
     try {
       final data = await rootBundle.load(path);
       return pw.MemoryImage(data.buffer.asUint8List());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<pw.Font?> _tryLoadFont(String path) async {
+    try {
+      final data = await rootBundle.load(path);
+      return pw.Font.ttf(data);
     } catch (_) {
       return null;
     }

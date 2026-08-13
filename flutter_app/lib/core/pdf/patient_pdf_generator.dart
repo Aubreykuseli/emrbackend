@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -74,28 +73,29 @@ class PatientPdfGenerator {
     final mustLogo = await _tryLoadAsset('assets/images/must.png');
     final globalLogo = await _tryLoadAsset('assets/images/global.png');
 
-    // The patient's photo lives on the server (it's not a bundled asset),
-    // so it's fetched over the network. Falls back to a placeholder if
-    // there's no photo, or the fetch fails for any reason (offline, dead
-    // link, etc.) — the export should never fail just because the photo
-    // couldn't be reached.
-    pw.MemoryImage? patientPhoto;
-    final imageUrl = patient.imageUrl;
-    if (imageUrl != null && imageUrl.trim().isNotEmpty) {
-      try {
-        final response = await http.get(Uri.parse(imageUrl)).timeout(const Duration(seconds: 12));
-        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-          patientPhoto = pw.MemoryImage(response.bodyBytes);
-        }
-      } catch (_) {
-        // Swallow and fall back to the placeholder below.
-      }
-    }
 
     final generatedAt = DateTime.now();
+
+    // FIX: pdf's default base font (Helvetica) has no Unicode coverage —
+    // any non-ASCII character (Chichewa's apostrophes, the "—" placeholder
+    // dash, accented names, etc.) failed to render and spammed
+    // "Unable to find a font to draw ..." warnings. Load a Unicode font
+    // and set it on the document theme so every pw.Text in this file
+    // picks it up automatically without needing a per-widget fontFallback.
+    final baseFont = await _tryLoadFont('assets/fonts/NotoSans-Regular.ttf');
+    final italicFont = await _tryLoadFont('assets/fonts/NotoSans-Italic.ttf');
+
     final doc = pw.Document(
       title: '${tr('patientMedicalRecord')} - ${patient.fullName}',
       author: 'MustTeach EMR',
+      theme: baseFont != null
+          ? pw.ThemeData.withFont(
+              base: baseFont,
+              bold: baseFont,
+              italic: italicFont ?? baseFont,
+              boldItalic: italicFont ?? baseFont,
+            )
+          : null,
     );
 
     doc.addPage(
@@ -105,7 +105,7 @@ class PatientPdfGenerator {
         header: (context) => _buildLetterhead(mustLogo, globalLogo, tr),
         footer: (context) => _buildFooter(context, generatedAt, tr),
         build: (context) => [
-          _buildPatientBanner(patient, patientPhoto, tr, language),
+          _buildPatientBanner(patient, tr, language),
           pw.SizedBox(height: 14),
 
           // ── Demographics ─────────────────────────────────────────────
@@ -197,6 +197,17 @@ class PatientPdfGenerator {
     }
   }
 
+  static Future<pw.Font?> _tryLoadFont(String path) async {
+    try {
+      final data = await rootBundle.load(path);
+      return pw.Font.ttf(data);
+    } catch (_) {
+      // Missing/not-yet-bundled font asset shouldn't stop the export —
+      // falls back to pdf's default (non-Unicode) font, same as before.
+      return null;
+    }
+  }
+
   /// MUST logo on the left, Global Solutions logo on the right, product
   /// name centered between them — repeated on every page via
   /// `pw.MultiPage.header`, exactly like a printed hospital letterhead.
@@ -276,14 +287,22 @@ class PatientPdfGenerator {
     );
   }
 
-  /// Photo + name + at-a-glance identifiers, in a shaded banner right under
-  /// the letterhead — the PDF equivalent of the app's own patient header.
-  /// The photo is rendered full-size as a proper ID-style portrait (not a
-  /// small thumbnail) so the exported record reads like an official chart
-  /// cover sheet rather than a cropped avatar.
+  /// Photo frame + name + at-a-glance identifiers, in a shaded banner right
+  /// under the letterhead — the PDF equivalent of the app's own patient
+  /// header.
+  ///
+  /// REMOVED: fetching the patient's actual photo over the network. It was
+  /// the source of a PDF-generation crash (a corrupt/undecodable image
+  /// reaching the layout engine — see git history for the earlier
+  /// decode-validation attempt at this same spot). Rather than keep
+  /// chasing edge cases in third-party photo uploads, the banner now
+  /// always renders the drawn silhouette placeholder — reliable regardless
+  /// of what's stored for the patient's image. Re-introduce a real photo
+  /// here only with a server-side thumbnail/re-encode step guaranteeing a
+  /// known-good, bounded image, not a raw pass-through of whatever URL is
+  /// on the patient record.
   static pw.Widget _buildPatientBanner(
     PatientModel patient,
-    pw.MemoryImage? photo,
     String Function(String) tr,
     AppLanguage language,
   ) {
@@ -297,7 +316,7 @@ class PatientPdfGenerator {
       child: pw.Row(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          _buildPatientPhotoFrame(photo, tr),
+          _buildPatientPhotoFrame(tr),
           pw.SizedBox(width: 18),
           pw.Expanded(
             child: pw.Column(
@@ -331,10 +350,13 @@ class PatientPdfGenerator {
 
   /// A full ID-card-style photo frame: an accent-colored outer border, a
   /// white mat, then either the patient's actual photo (rendered at full
-  /// portrait size, not thumbnail-cropped) or a drawn silhouette
-  /// placeholder — vector shapes, not a font glyph, so it renders
-  /// identically regardless of which fonts happen to be embedded.
-  static pw.Widget _buildPatientPhotoFrame(pw.MemoryImage? photo, String Function(String) tr) {
+  /// portrait size — a drawn silhouette placeholder — vector shapes, not
+  /// a font glyph, so it renders identically regardless of which fonts
+  /// happen to be embedded.
+  ///
+  /// Always the placeholder now; see the REMOVED note on
+  /// _buildPatientBanner for why the actual network photo was taken out.
+  static pw.Widget _buildPatientPhotoFrame(String Function(String) tr) {
     const frameWidth = 108.0;
     const frameHeight = 132.0;
     return pw.Container(
@@ -349,31 +371,29 @@ class PatientPdfGenerator {
       child: pw.ClipRRect(
         horizontalRadius: 4,
         verticalRadius: 4,
-        child: photo != null
-            ? pw.Image(photo, fit: pw.BoxFit.cover, width: double.infinity, height: double.infinity)
-            : pw.Container(
-                color: PdfColors.grey200,
-                child: pw.Column(
-                  mainAxisAlignment: pw.MainAxisAlignment.center,
-                  children: [
-                    // Head
-                    pw.Container(
-                      width: 34,
-                      height: 34,
-                      decoration: const pw.BoxDecoration(color: PdfColors.grey400, shape: pw.BoxShape.circle),
-                    ),
-                    pw.SizedBox(height: 6),
-                    // Shoulders
-                    pw.ClipRRect(
-                      horizontalRadius: 30,
-                      verticalRadius: 30,
-                      child: pw.Container(width: 62, height: 34, color: PdfColors.grey400),
-                    ),
-                    pw.SizedBox(height: 10),
-                    pw.Text(tr('noPhoto'), style: pw.TextStyle(fontSize: 7, color: _inkMuted)),
-                  ],
-                ),
+        child: pw.Container(
+          color: PdfColors.grey200,
+          child: pw.Column(
+            mainAxisAlignment: pw.MainAxisAlignment.center,
+            children: [
+              // Head
+              pw.Container(
+                width: 34,
+                height: 34,
+                decoration: const pw.BoxDecoration(color: PdfColors.grey400, shape: pw.BoxShape.circle),
               ),
+              pw.SizedBox(height: 6),
+              // Shoulders
+              pw.ClipRRect(
+                horizontalRadius: 30,
+                verticalRadius: 30,
+                child: pw.Container(width: 62, height: 34, color: PdfColors.grey400),
+              ),
+              pw.SizedBox(height: 10),
+              pw.Text(tr('noPhoto'), style: pw.TextStyle(fontSize: 7, color: _inkMuted)),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -402,11 +422,15 @@ class PatientPdfGenerator {
     );
   }
 
-  /// One bordered section — title + a wrapping two/three-per-row grid of
-  /// label/value pairs. Empty values are dropped entirely (rather than
-  /// printed as "Unknown" like the in-app view does) since a document
-  /// meant to be printed or filed reads far more professionally without a
-  /// wall of placeholder text.
+  /// One bordered section rendered as a genuine two-column table
+  /// (label | value), one row per field — matching the same table
+  /// styling as the clinical-history tables below (zebra striping,
+  /// shaded header) so the whole document reads as one consistent
+  /// tabular record instead of demographics looking like a loose grid
+  /// while clinical data looks like a table. Empty values are dropped
+  /// entirely (rather than printed as "Unknown" like the in-app view
+  /// does) since a document meant to be printed or filed reads far more
+  /// professionally without a wall of placeholder text.
   static pw.Widget _buildSection(String title, List<_KV> fields) {
     final visible = fields.where((f) => f.value != null && f.value!.trim().isNotEmpty).toList();
     if (visible.isEmpty) return pw.SizedBox();
@@ -430,27 +454,33 @@ class PatientPdfGenerator {
             ),
           ),
           pw.SizedBox(height: 8),
-          pw.Wrap(
-            spacing: 28,
-            runSpacing: 10,
-            children: visible
-                .map(
-                  (f) => pw.SizedBox(
-                    width: 155,
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(
-                          f.label,
-                          style: pw.TextStyle(fontSize: 8, color: _inkMuted, fontWeight: pw.FontWeight.bold),
-                        ),
-                        pw.SizedBox(height: 2),
-                        pw.Text(f.value!, style: pw.TextStyle(fontSize: 10, color: _ink)),
-                      ],
+          pw.Table(
+            border: pw.TableBorder(
+              horizontalInside: pw.BorderSide(color: _border, width: 0.5),
+            ),
+            columnWidths: const {
+              0: pw.FixedColumnWidth(150),
+              1: pw.FlexColumnWidth(),
+            },
+            children: [
+              for (var i = 0; i < visible.length; i++)
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(color: i.isOdd ? _rowAlt : PdfColors.white),
+                  children: [
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+                      child: pw.Text(
+                        visible[i].label,
+                        style: pw.TextStyle(fontSize: 8, color: _inkMuted, fontWeight: pw.FontWeight.bold),
+                      ),
                     ),
-                  ),
-                )
-                .toList(),
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+                      child: pw.Text(visible[i].value!, style: pw.TextStyle(fontSize: 9.5, color: _ink)),
+                    ),
+                  ],
+                ),
+            ],
           ),
         ],
       ),

@@ -64,3 +64,57 @@ CREATE INDEX IF NOT EXISTS idx_notifications_recipient_unread
   WHERE is_read = false;
 
 COMMIT;
+
+-- ── System notification seed ────────────────────────────────────────────
+-- Several unread system-generated notifications per active profile —
+-- real system notices (is_system_generated = true, same convention as
+-- the incident/lab/icu/emergency triggers in
+-- api/src/services/notifications.service.js), not placeholder content.
+-- Each is guarded independently by a NOT EXISTS keyed on (recipient_id,
+-- type), so re-running this migration never duplicates any of them or
+-- re-lights one a user already marked read.
+BEGIN;
+
+INSERT INTO public.notifications (recipient_id, type, severity, title, message, is_system_generated)
+SELECT p.id, seed.type, seed.severity::public.notification_severity, seed.title, seed.message, true
+FROM public.profiles p
+CROSS JOIN (
+  VALUES
+    (
+      'system_announcement',
+      'info',
+      'In-app notifications are now available',
+      'You''ll now receive in-app alerts here for things like critical results, escalations, and account updates relevant to your role.'
+    ),
+    (
+      'security_mfa_reminder',
+      'warning',
+      'Secure your account with multi-factor authentication',
+      'MFA is not yet enabled on your account. Turn it on from your profile settings to protect patient data.'
+    ),
+    (
+      'account_profile_reminder',
+      'info',
+      'Complete your staff profile',
+      'Add your license number and specialization in your profile so records attributed to you are complete.'
+    ),
+    (
+      'system_maintenance_notice',
+      'warning',
+      'Scheduled system maintenance',
+      'The system will be briefly unavailable during the next scheduled maintenance window. Save any in-progress work beforehand.'
+    ),
+    (
+      'system_backup_confirmation',
+      'info',
+      'Nightly data backup completed',
+      'Last night''s full system backup completed successfully. No action needed.'
+    )
+) AS seed(type, severity, title, message)
+WHERE p.is_active = true
+  AND NOT EXISTS (
+    SELECT 1 FROM public.notifications n
+    WHERE n.recipient_id = p.id AND n.type = seed.type
+  );
+
+COMMIT;

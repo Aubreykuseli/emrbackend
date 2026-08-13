@@ -1,5 +1,9 @@
 const { createClient } = require('@supabase/supabase-js');
 const { AppError, asyncHandler } = require('../utils/errors');
+const { USER_ROLES } = require('../utils/constants');
+const { generateTempPassword } = require('../utils/generatePassword');
+const emailService = require('../services/email.service');
+const { notifyUser } = require('../services/notifications.service');
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
@@ -17,7 +21,16 @@ const supabase = createClient(
  * Roles: super_admin, system_admin, medical_director
  */
 exports.listUsers = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 50, role, department_id, is_active = true } = req.query;
+  const {
+    page = 1,
+    limit = 50,
+    role,
+    department_id,
+    is_active = true,
+    search,
+    orderBy = 'created_at',
+    orderDir = 'desc',
+  } = req.query;
   const offset = (page - 1) * limit;
 
   let query = supabase
@@ -26,10 +39,32 @@ exports.listUsers = asyncHandler(async (req, res) => {
 
   if (role) query = query.eq('role', role);
   if (department_id) query = query.eq('department_id', department_id);
-  if (is_active !== undefined) query = query.eq('is_active', is_active === 'true');
+  if (is_active !== undefined) {
+    const wantActive = is_active === 'true' || is_active === true;
+    // FIX: rows created before `is_active` existed (or inserted directly via
+    // SQL without the column set) have is_active = NULL, not TRUE. A strict
+    // `.eq('is_active', true)` silently excludes them — the list looks
+    // empty even though users exist. Treat NULL as active so legacy/raw
+    // rows still show up; only an explicit `false` excludes a row.
+    if (wantActive) {
+      query = query.or('is_active.eq.true,is_active.is.null');
+    } else {
+      query = query.eq('is_active', false);
+    }
+  }
+  if (search) {
+    const pattern = `%${search}%`;
+    query = query.or(
+      `full_name.ilike.${pattern},email.ilike.${pattern},employee_no.ilike.${pattern},phone.ilike.${pattern}`
+    );
+  }
+
+  const allowedOrderBy = ['created_at', 'email', 'full_name', 'role', 'last_login'];
+  const orderField = allowedOrderBy.includes(orderBy) ? orderBy : 'created_at';
+  const ascending = orderDir === 'asc';
 
   const { data, error, count } = await query
-    .order('created_at', { ascending: false })
+    .order(orderField, { ascending })
     .range(offset, offset + limit - 1);
 
   if (error) throw new AppError(error.message, 500);
@@ -49,7 +84,7 @@ exports.listUsers = asyncHandler(async (req, res) => {
 /**
  * POST /api/admin/users
  * Create a new user
- * Roles: super_admin
+ * Roles: super_admin, system_admin
  */
 exports.createUser = asyncHandler(async (req, res) => {
   const { email, fullName, role, departmentId, employeeNo, phone, specialization, licenseNo } = req.validated;
@@ -70,20 +105,35 @@ exports.createUser = asyncHandler(async (req, res) => {
     throw new AppError('User with this email already exists', 409);
   }
 
-  // Create auth user via Supabase (initial password)
-  const tempPassword = Math.random().toString(36).slice(-12);
+  // Admins never set a password directly — every account is provisioned
+  // with a crypto-random temporary password that is emailed to the new
+  // user. This avoids weak/reused admin-chosen passwords and keeps the
+  // admin from ever having to know or transcribe a user's credentials.
+  const finalPassword = generateTempPassword();
   const { data: authUser, error: authError } = await supabase.auth.admin.createUser({
     email,
-    password: tempPassword,
+    password: finalPassword,
     email_confirm: true,
   });
 
   if (authError) throw new AppError(authError.message, 400);
 
-  // Create profile
+  // Create profile.
+  // FIX: upsert-on-id instead of insert. Some Supabase projects have a
+  // `handle_new_user()` trigger on auth.users that auto-inserts a bare
+  // public.profiles row (id + email only) the instant
+  // auth.admin.createUser() runs. When that trigger exists, this
+  // follow-up write is no longer the first insert at that id — a plain
+  // .insert() collides with it ("duplicate key value violates unique
+  // constraint profiles_pkey") even though the auth user is brand new.
+  // upsert() is safe here specifically because authUser.user.id is a
+  // freshly minted UUID from Supabase Auth for THIS new user — the only
+  // row that can already exist at that id is the trigger's own stub for
+  // the same account, so filling it in with the real data is correct
+  // either way (trigger present or not).
   const { data: profile, error: profileError } = await supabase
     .from('profiles')
-    .insert([{
+    .upsert([{
       id: authUser.user.id,
       email,
       full_name: fullName,
@@ -94,7 +144,7 @@ exports.createUser = asyncHandler(async (req, res) => {
       specialization,
       license_no: licenseNo,
       is_active: true,
-    }])
+    }], { onConflict: 'id' })
     .select()
     .single();
 
@@ -108,7 +158,7 @@ exports.createUser = asyncHandler(async (req, res) => {
   await supabase
     .from('audit_logs')
     .insert([{
-      user_id: req.user.id,
+      user_id: req.user.userId,
       action: 'CREATE_USER',
       table_name: 'profiles',
       record_id: profile.id,
@@ -117,15 +167,71 @@ exports.createUser = asyncHandler(async (req, res) => {
       user_agent: req.get('user-agent'),
     }]);
 
+  // Best-effort department name for the welcome email — never blocks
+  // user creation if the lookup fails.
+  let departmentName;
+  if (departmentId) {
+    const { data: dept } = await supabase
+      .from('departments')
+      .select('name')
+      .eq('id', departmentId)
+      .single();
+    departmentName = dept?.name;
+  }
+
+  const emailResult = await emailService.sendWelcomeEmail({
+    to: email,
+    fullName,
+    role,
+    tempPassword: finalPassword,
+    employeeNo,
+    departmentName,
+  });
+
+  // Audit whether the welcome email actually went out — useful for
+  // support to trace "user says they never got their login" reports.
+  await supabase
+    .from('audit_logs')
+    .insert([{
+      user_id: req.user.userId,
+      action: 'SEND_WELCOME_EMAIL',
+      table_name: 'profiles',
+      record_id: profile.id,
+      new_data: { email_sent: emailResult.sent, error: emailResult.error || null },
+      ip_address: req.ip,
+      user_agent: req.get('user-agent'),
+    }]);
+
+  // ADDED (notifications build-out): a welcome bell notification waiting
+  // the first time the new user logs in, independent of whether the
+  // welcome email actually landed.
+  await notifyUser({
+    recipientId: profile.id,
+    type: 'account_welcome',
+    severity: 'info',
+    title: 'Welcome to MustTeach EMR',
+    message: `Your account has been created as ${role.replace(/_/g, ' ')}. Complete your profile to get started.`,
+    link: 'profile',
+    relatedId: profile.id,
+    relatedType: 'profile',
+    triggeredBy: req.user.userId,
+  });
+
   res.status(201).json({
     success: true,
-    message: 'User created successfully. Temporary password sent to email.',
+    message: emailResult.sent
+      ? 'User created successfully. Welcome email with login details sent.'
+      : 'User created successfully, but the welcome email could not be sent. Share the temporary password with the user securely.',
     data: {
       id: profile.id,
       email: profile.email,
       full_name: profile.full_name,
       role: profile.role,
-      temp_password: tempPassword, // Only in response, never stored
+      email_sent: emailResult.sent,
+      // Only ever included as a fallback when the email failed to send —
+      // if delivery succeeded, the password is never echoed back over the
+      // API or shown in the UI.
+      temp_password: emailResult.sent ? undefined : finalPassword,
     },
   });
 });
@@ -174,22 +280,34 @@ exports.getUser = asyncHandler(async (req, res) => {
  */
 exports.updateUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { fullName, email, phone, specialization, licenseNo, isActive, departmentId } = req.validated;
+  const { fullName, email, phone, employeeNo, specialization, licenseNo, isActive, departmentId } = req.validated;
 
   // Users can only update their own profile unless admin
-  if (req.user.id !== id && !['super_admin', 'system_admin'].includes(req.user.role)) {
+  if (req.user.userId !== id && !['super_admin', 'system_admin'].includes(req.user.role)) {
     throw new AppError('Unauthorized: can only update your own profile', 403);
   }
 
-  // Prevent role or email changes except by super_admin
-  if ((req.validated.role || email) && req.user.role !== 'super_admin') {
-    throw new AppError('Unauthorized: only super_admin can change role or email', 403);
+  // Prevent role or email changes except by super_admin / system_admin
+  if ((req.validated.role || email) && !['super_admin', 'system_admin'].includes(req.user.role)) {
+    throw new AppError('Unauthorized: only super_admin or system_admin can change role or email', 403);
+  }
+
+  // FIX (RBAC audit): departmentId and isActive were previously
+  // updatable by a non-admin editing "their own" profile. departmentId
+  // feeds verifyDepartmentAccess elsewhere in the API, so a user could
+  // reassign themselves into a department they don't belong to and
+  // widen their own effective access. isActive is an account-status
+  // flag, not a profile field, and should only ever be admin-controlled
+  // (e.g. reactivating a deactivated account should not be self-service).
+  if ((departmentId || isActive !== undefined) && !['super_admin', 'system_admin'].includes(req.user.role)) {
+    throw new AppError('Unauthorized: only super_admin or system_admin can change department or active status', 403);
   }
 
   const updateData = {};
   if (fullName) updateData.full_name = fullName;
   if (email) updateData.email = email;
   if (phone) updateData.phone = phone;
+  if (employeeNo) updateData.employee_no = employeeNo;
   if (specialization) updateData.specialization = specialization;
   if (licenseNo) updateData.license_no = licenseNo;
   if (isActive !== undefined) updateData.is_active = isActive;
@@ -216,7 +334,7 @@ exports.updateUser = asyncHandler(async (req, res) => {
   await supabase
     .from('audit_logs')
     .insert([{
-      user_id: req.user.id,
+      user_id: req.user.userId,
       action: 'UPDATE_USER',
       table_name: 'profiles',
       record_id: id,
@@ -236,7 +354,7 @@ exports.updateUser = asyncHandler(async (req, res) => {
 /**
  * PUT /api/admin/users/:id/role
  * Update user role and department assignments
- * Roles: super_admin only
+ * Roles: super_admin, system_admin
  */
 exports.updateUserRole = asyncHandler(async (req, res) => {
   const { id } = req.params;
@@ -246,15 +364,9 @@ exports.updateUserRole = asyncHandler(async (req, res) => {
     throw new AppError('Role is required', 400);
   }
 
-  // Validate role exists in enum
-  const validRoles = [
-    'super_admin', 'system_admin', 'medical_director',
-    'clinician', 'nurse', 'pharmacist', 'lab_scientist',
-    'radiologist', 'radiographer', 'billing_officer',
-    'receptionist', 'ward_clerk', 'dialysis_nurse',
-    'icu_nurse', 'student', 'supervisor', 'data_manager',
-    'governance_officer'
-  ];
+  // Validate role exists in enum — single source of truth (USER_ROLES),
+  // was previously a hand-maintained duplicate list that could drift.
+  const validRoles = Object.values(USER_ROLES);
 
   if (!validRoles.includes(role)) {
     throw new AppError(`Invalid role: ${role}`, 400);
@@ -302,12 +414,12 @@ exports.updateUserRole = asyncHandler(async (req, res) => {
   await supabase
     .from('audit_logs')
     .insert([{
-      user_id: req.user.id,
+      user_id: req.user.userId,
       action: 'UPDATE_USER_ROLE',
       table_name: 'profiles',
       record_id: id,
       old_data: { role: oldUser.role },
-      new_data: { role: updatedUser.role, department_ids },
+      new_data: { role: updatedUser.role, departmentIds },
       ip_address: req.ip,
       user_agent: req.get('user-agent'),
     }]);
@@ -322,7 +434,7 @@ exports.updateUserRole = asyncHandler(async (req, res) => {
 /**
  * DELETE /api/admin/users/:id
  * Deactivate user (soft delete)
- * Roles: super_admin only
+ * Roles: super_admin, system_admin
  */
 exports.deleteUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
@@ -349,7 +461,7 @@ exports.deleteUser = asyncHandler(async (req, res) => {
   await supabase
     .from('audit_logs')
     .insert([{
-      user_id: req.user.id,
+      user_id: req.user.userId,
       action: 'DEACTIVATE_USER',
       table_name: 'profiles',
       record_id: id,
@@ -363,6 +475,66 @@ exports.deleteUser = asyncHandler(async (req, res) => {
     success: true,
     message: 'User deactivated successfully',
     data: deactivated,
+  });
+});
+
+/**
+ * PUT /api/admin/users/:id/password
+ * Admin-driven password reset for a user
+ * Roles: super_admin, system_admin
+ */
+exports.resetUserPassword = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { newPassword } = req.validated;
+
+  const { data: user, error: getError } = await supabase
+    .from('profiles')
+    .select('id, email')
+    .eq('id', id)
+    .single();
+
+  if (getError) throw new AppError('User not found', 404);
+
+  const { error: authError } = await supabase.auth.admin.updateUserById(id, {
+    password: newPassword,
+  });
+
+  if (authError) throw new AppError(authError.message, 400);
+
+  // Audit log — never store the password itself
+  await supabase
+    .from('audit_logs')
+    .insert([{
+      user_id: req.user.userId,
+      action: 'RESET_USER_PASSWORD',
+      table_name: 'profiles',
+      record_id: id,
+      old_data: null,
+      new_data: { email: user.email },
+      ip_address: req.ip,
+      user_agent: req.get('user-agent'),
+    }]);
+
+  // Notify the user their password changed and give them the new one —
+  // best-effort, never blocks the reset itself.
+  const { data: profileForName } = await supabase
+    .from('profiles')
+    .select('full_name')
+    .eq('id', id)
+    .single();
+
+  const emailResult = await emailService.sendPasswordResetEmail({
+    to: user.email,
+    fullName: profileForName?.full_name,
+    tempPassword: newPassword,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: emailResult.sent
+      ? 'Password reset successfully. The user has been emailed their new password.'
+      : 'Password reset successfully, but the notification email could not be sent.',
+    data: { email_sent: emailResult.sent },
   });
 });
 
@@ -410,7 +582,7 @@ exports.updateSystemConfig = asyncHandler(async (req, res) => {
       key,
       value,
       description,
-      updated_by: req.user.id,
+      updated_by: req.user.userId,
       updated_at: new Date(),
     }], { onConflict: 'key' })
     .select()
@@ -422,7 +594,7 @@ exports.updateSystemConfig = asyncHandler(async (req, res) => {
   await supabase
     .from('audit_logs')
     .insert([{
-      user_id: req.user.id,
+      user_id: req.user.userId,
       action: 'UPDATE_CONFIG',
       table_name: 'system_config',
       record_id: key,
