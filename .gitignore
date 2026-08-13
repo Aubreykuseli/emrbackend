@@ -1,2 +1,10 @@
 node_modules 
 .env 
+"flutter_app/" 
+"uploads/" 
+"*.zip" 
+"*.iml" 
+".flutter-plugins-dependencies" 
+".metadata" 
+"analysis_options.yaml" 
+".env.test" 
